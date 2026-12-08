@@ -7,6 +7,10 @@
 # Üretilen:               vaka/<demo_id>/ (yeni) ve cikti/inceleme_<zaman>.html (yeni dosya)
 #
 # SENTETİK DEMO; gerçek dosya yolu DEĞİLDİR. Ağ/LLM/PostgreSQL yoktur.
+# P2: rapora "Hukuki mesele adayları" ve "Kanun atıfları" bölümleri eklenir (yazılımın kendi
+# çıkarımı; vaka dizinine YAZILMAZ, rapor anında hesaplanır). Kaynak kaydı/kural yüklenemezse
+# `HATA: DAYANAK_DENETIMI_BASARISIZ` ve RAPOR ÜRETİLMEZ (yarım rapor "atıf yok" sanılmasın).
+# Metin özeti olmayan eski P1 vakası P2 için yeniden hazırlanmalıdır (yeni demo kimliği).
 # stdout YALNIZ çıktı yolunu ve özet sayıları basar (içerik basmaz); hata YALNIZ
 # kapalı kod (`HATA: <KOD>`), traceback basılmaz.
 # `--siki`: alıntısı eşleşmeyen örnek bulgu varsa REDDEDİLİR (hiçbir şey yazılmadan).
@@ -28,6 +32,8 @@ if __package__ in (None, ""):  # `python ui/demo_case_review.py` ile de çalış
 from ui.services import demo_p1_facts as F  # noqa: E402
 from ui.services import demo_p1_intake as I  # noqa: E402
 from ui.services import demo_p1_report as P  # noqa: E402
+from ui.services import demo_p2_legal as L  # noqa: E402
+from ui.services import demo_p2_report as R  # noqa: E402
 from ui.services.demo_p1_spec import DemoError, MAX_SPEC_BYTES, parse_spec  # noqa: E402
 from ui.services.office_flow_records import OfficeFlowError, write_new_file  # noqa: E402
 
@@ -94,21 +100,25 @@ def _write_output(root: Path, out_dir: Path, text: str) -> Path:
     raise DemoError("DOSYA_MEVCUT")
 
 
-def run(demo_root, spec_path=None, *, siki: bool = False, extractor=None) -> dict:
+def run(demo_root, spec_path=None, *, siki: bool = False, extractor=None, engine=None) -> dict:
     root = I.check_demo_root(demo_root)
     spec = parse_spec(_read_spec(spec_path or (root / I.SPEC_NAME)))
     paths = I.case_paths(root, spec.demo_id)
+    if engine is None:
+        engine = L.load_engine()  # hiçbir şey yazılmadan ÖNCE: kayıt/kural yüklenemiyorsa ret
     created = False
     if not I.case_exists(root, spec.demo_id):
         _prepare(root, spec, extractor=extractor, siki=siki)
         created = True
     else:
         I.verify_existing_case(root, spec)  # yarım / başka spec / bağlantı -> açık ret, sessiz devralma yok
-    data = P.load_report_data(paths["case_dir"])
+    data = P.load_report_data(paths["case_dir"], require_text_integrity=True)
     if siki and data.record["warning_count"] > 0:
         raise DemoError("ALINTI_ESLESMEDI")
-    target = _write_output(root, paths["out_dir"], P.render_html(data))
+    legal = L.analyze(paths["case_dir"], data, engine)  # rapor yazılmadan ÖNCE; hata -> rapor yok
+    target = _write_output(root, paths["out_dir"], P.render_html(data, R.build_extension(data, legal)))
     record = data.record
+    counts = L.summary_counts(legal)
     return {
         "output": target,
         "created": created,
@@ -116,10 +126,13 @@ def run(demo_root, spec_path=None, *, siki: bool = False, extractor=None) -> dic
         "matched": sum(1 for f in record["findings"] if f["written"]),
         "warnings": record["warning_count"],
         "refs": len(record["missing_refs"]),
+        "issues": counts["issues"],
+        "citations": counts["citations"],
+        "citations_found": counts["citations_found"],
     }
 
 
-def main(argv=None, *, extractor=None, stdout=None, stderr=None) -> int:
+def main(argv=None, *, extractor=None, engine=None, stdout=None, stderr=None) -> int:
     out = stdout or sys.stdout
     err = stderr or sys.stderr
     parser = argparse.ArgumentParser(prog="python -m ui.demo_case_review", add_help=True)
@@ -131,7 +144,7 @@ def main(argv=None, *, extractor=None, stdout=None, stderr=None) -> int:
     except SystemExit as exit_info:
         return 2 if exit_info.code not in (0, None) else 0
     try:
-        result = run(args.demo_root, args.spec, siki=args.siki, extractor=extractor)
+        result = run(args.demo_root, args.spec, siki=args.siki, extractor=extractor, engine=engine)
     except DemoError as error:
         print(f"HATA: {error.code}", file=err)
         return 1
@@ -143,6 +156,8 @@ def main(argv=None, *, extractor=None, stdout=None, stderr=None) -> int:
     print(f"belge: {result['documents']}", file=out)
     print(f"bulgu eşleşen: {result['matched']}; alıntısı eşleşmeyen (uyarı): {result['warnings']}", file=out)
     print(f"atıf kaydı: {result['refs']}", file=out)
+    print(f"hukuki mesele adayı: {result['issues']}", file=out)
+    print(f"kanun atfı: {result['citations']}; kayıtta bulunan: {result['citations_found']}", file=out)
     return 0
 
 

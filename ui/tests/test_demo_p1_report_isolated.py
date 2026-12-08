@@ -9,6 +9,7 @@
 #   - dosya bağlantısı yüzde-kodlu; sayfa parçası #page=N
 #   - Ek-2: iki ayrı bilgi + birleşik cümle; Ek-1: bulundu
 #   - rapor yazılımın hukuki sonuç cümlesi üretmez; yalnız vaka dizinini okur
+#   - uzantı (P2) verilmezse çıktı değişmez; uzantı P1 bölümlerini ve "Hazırlayan" satırlarını değiştiremez
 # ============================================================
 
 import copy
@@ -17,9 +18,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 UI_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = UI_DIR.parent
@@ -141,6 +145,38 @@ try:
     root, case_dir = build_case("kok ş demo")  # boşluk + Türkçe karakter: bağlantı kodlaması
     data = P.load_report_data(case_dir)
     page = P.render_html(data)
+    check("preparation records the SHA-256 of the exact extracted bytes for each document",
+          data.text_integrity_verified and all(
+              doc[F.EXTRACTED_TEXT_SHA256] == hashlib.sha256(
+                  (case_dir / "documents" / doc["doc_id"] / "extracted" / f"{doc['doc_id']}.txt").read_bytes()
+              ).hexdigest()
+              for doc in data.record["documents"]))
+
+    dotted_pdf_name = "ihbarname..2.pdf"
+    dotted_spec = copy.deepcopy(SPEC_RAW)
+    dotted_spec["belgeler"][0]["file_name"] = dotted_pdf_name
+    dotted_texts = dict(TEXTS)
+    dotted_texts[dotted_pdf_name] = dotted_texts.pop("ihbarname.pdf")
+    _root_legacy, case_legacy = build_case("kok_legacy", dotted_spec, dotted_texts)
+    record_path = case_legacy / F.RESULT_NAME
+    verified_data = P.load_report_data(case_legacy, require_text_integrity=True)
+    current_page = P.render_html(verified_data)
+    dotted_pdf = case_legacy.resolve() / "documents" / "ihbarname_001" / dotted_pdf_name
+    check("a PDF with consecutive dots keeps its verified PDF link in the P2 loading path",
+          verified_data.text_integrity_verified and verified_data.pdf_state["ihbarname_001"] == "tamam"
+          and f'href="{dotted_pdf.as_uri()}#page=2"' in current_page)
+    legacy_record = json.loads(record_path.read_text(encoding="utf-8"))
+    for doc in legacy_record["documents"]:
+        del doc[F.EXTRACTED_TEXT_SHA256]
+    record_path.write_text(json.dumps(legacy_record, ensure_ascii=False), encoding="utf-8")
+    legacy_data = P.load_report_data(case_legacy)
+    check("a legacy result without text digests still renders the same P1 page, including the dotted PDF link",
+          not legacy_data.text_integrity_verified and P.render_html(legacy_data) == current_page)
+    check("requesting verified text from a legacy result -> METIN_OZETI_YOK",
+          code_of(P.load_report_data, case_legacy, require_text_integrity=True) == "METIN_OZETI_YOK")
+    legacy_record["documents"][0][F.EXTRACTED_TEXT_SHA256] = None
+    check("a present but malformed digest is invalid, not treated as an absent legacy field",
+          code_of(F.validate_result_record, legacy_record) == "SONUC_KAYDI_GECERSIZ")
 
     # ================= yapı / güvenlik
     check("the page is a complete static HTML document with the DEMO — SENTETİK banner",
@@ -270,6 +306,28 @@ try:
           bool(reads) and all(p.startswith(os.path.normcase(os.path.realpath(str(case_dir)))) for p in reads), str(reads[:4]))
     check("the report module has no write path: it only reads and returns a string", not hasattr(P, "write_report") and isinstance(page, str))
 
+    # Ret kararını işaretleyen metadata taklidi. Test gerçek bir bağlantı oluşturmaz.
+    original_lstat = os.lstat
+    report_doc_dir = case_dir.resolve() / "documents" / "ihbarname_001"
+    for report_case, unsafe_component in (
+        (case_dir, report_doc_dir / "extracted"),
+        (case_dir, report_doc_dir / "ihbarname.pdf"),
+        (case_legacy, dotted_pdf),
+    ):
+        def flagged_lstat(path, *args, **kwargs):
+            info = original_lstat(path, *args, **kwargs)
+            if Path(path) == unsafe_component:
+                return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return info
+
+        mark = len(opened)
+        with patch.object(P.os, "lstat", side_effect=flagged_lstat):
+            rejected = code_of(P.load_report_data, report_case)
+        unsafe_name = os.path.normcase(str(unsafe_component))
+        check(f"the report refuses a component marked as a reparse point before reading it: {unsafe_component.name}",
+              rejected == "DIZIN_GUVENSIZ"
+              and not any(p == unsafe_name or p.startswith(unsafe_name + os.sep) for p in opened[mark:]))
+
     # ================= L-7 (m19): boş sayfalar KORUNUR (ortadaki ve sondaki); rapor sayfa sayısıyla tutarlı
     blank_texts = {"bos.pdf": "Birinci sayfa metni\f\fÜçüncü sayfa SON-SAYFA-METNI\f"}
     blank_spec = {
@@ -323,6 +381,33 @@ try:
           "Alıntısı eşleşmeyen: 0" in page_blank and "<p>Yok.</p>" in page_blank.split("<h2>Alıntısı eşleşmeyen örnek bulgular</h2>")[1].split("<h2>")[0])
     check("L-2/L-4: the method line discloses that names without a number AND a word are not searched, and the citing document is excluded",
           "atfı içeren belge hariç" in ek2 and "Adında sayı ve sözcük birlikte bulunmayan atıflar için eşleşme aranmaz" in ek2)
+
+    # ================= uzantı noktası (P2): verilmezse çıktı AYNI; verilirse P1 içeriği korunur
+    check("extension point: render_html(data) and render_html(data, None) are byte-identical (the P1 page is unchanged)",
+          page == P.render_html(data, None))
+    ext = P.ReportExtension(
+        css=".x-ek{color:#123456}", intro_note='<div class="not">EK-UST-NOT</div>', summary_suffix=" · EK-OZET: 9",
+        nav='<p class="gezinme">EK-GEZINME</p>', finding_rows={"b01_s1": "<dt>EK-SATIR</dt><dd>ek satır değeri</dd>"},
+        sections='<h2 id="bolum-ek">EK-BOLUM</h2><p>ek bölüm gövdesi</p>')
+    extended = P.render_html(data, ext)
+    check("extension point: the extra row is added INSIDE the named finding block only, after its own rows; other blocks are byte-identical",
+          section(extended, "bulgu-b01_s1").replace("<dt>EK-SATIR</dt><dd>ek satır değeri</dd>", "", 1) == section(page, "bulgu-b01_s1")
+          and section(extended, "bulgu-b01_s1").index("<dt>Hazırlayan</dt>") < section(extended, "bulgu-b01_s1").index("<dt>EK-SATIR</dt>")
+          and all(section(extended, f"bulgu-{i}") == section(page, f"bulgu-{i}") for i in ("b02_s2", "b03_html", "b04_avukat", "b05_yanlis")))
+    check("extension point: every finding's 'Hazırlayan' row is the same with and without the extension",
+          all(re.search(r'<dt>Hazırlayan</dt><dd class="hazirlayan">([^<]*)</dd>', section(extended, f"bulgu-{i}")).group(1)
+              == re.search(r'<dt>Hazırlayan</dt><dd class="hazirlayan">([^<]*)</dd>', section(page, f"bulgu-{i}")).group(1)
+              for i in ("b01_s1", "b02_s2", "b03_html", "b04_avukat", "b05_yanlis")))
+    check("extension point: both citation blocks are byte-identical with the extension",
+          section(extended, "atif-a01_ek2") == ek2 and section(extended, "atif-a02_ek1") == ek1)
+    check("extension point: the note is replaced, the summary gets the suffix, the navigation follows the summary, "
+          "the extra section comes after every P1 section and before </body>",
+          "EK-UST-NOT" in extended and "Yazılım bu raporda hukuki bir sonuç cümlesi üretmez.</div>" not in extended
+          and "Atıf kaydı: 2 · EK-OZET: 9</p>" in extended
+          and extended.index("EK-OZET") < extended.index("EK-GEZINME") < extended.index("<h2>Belgeler</h2>")
+          and extended.index("<h2>Sunulan dosyalarda bulunan atıflar</h2>") < extended.index("EK-BOLUM") < extended.index("</body>")
+          and ".x-ek{color:#123456}</style>" in extended)
+    check("extension point: without an extension none of the extension markers exist", "EK-" not in page and "gezinme" not in page)
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 

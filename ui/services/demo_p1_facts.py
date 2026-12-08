@@ -29,10 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ui.services import paths as _paths  # noqa: F401 - src/ sys.path
+from ui.services.demo_p1_intake import join_pages
 from ui.services.demo_p1_spec import (  # noqa: E402
     DemoError, DemoSpec, ORIGIN_LABELS, _DOC_ID_RE, _FACT_ID_RE, _FILE_NAME_RE,
 )
-from ui.services.office_flow_records import OfficeFlowError, write_new_file, canonical_bytes
+from ui.services.office_flow_records import OfficeFlowError, write_new_file, canonical_bytes, sha256_hex
 
 MATCH_OK = "ESLESTI"
 MATCH_NO = "ESLESMEDI"
@@ -45,6 +46,7 @@ CHECK_VALUES = (CHECK_FOUND, CHECK_NOT_FOUND)
 
 LABELS_NAME = "demo_content_labels.json"
 RESULT_NAME = "demo_p1_sonuc.json"
+EXTRACTED_TEXT_SHA256 = "extracted_text_sha256"
 
 # harf/rakam sınırında böler ("ek2" == "ek 2"); ondalık/bölümlü sayı TEK jetondur ("2.1" != "2")
 _TOKEN_RE = re.compile(r"[a-zçğıöşüâîû]+|[0-9]+(?:[.,][0-9]+)*")
@@ -377,6 +379,7 @@ def build_result_record(spec: DemoSpec, docs, findings, refs, *, resolver_info=N
             "doc_id": d.doc_id, "file_name": d.file_name, "title": d.title,
             "document_type": d.document_type, "page_count": len(d.pages), "sha256": d.sha256,
             "pdf_rel": f"documents/{d.doc_id}/{d.file_name}",
+            EXTRACTED_TEXT_SHA256: sha256_hex(join_pages(d.pages).encode("utf-8")),
         } for d in docs],
         "findings": [{
             "fact_id": f.fact_id, "doc_id": f.doc_id, "page": f.page, "excerpt": f.excerpt,
@@ -413,12 +416,17 @@ def validate_result_record(record) -> dict:
         bad()
     if not isinstance(record["demo_id"], str) or not all(isinstance(record[k], list) for k in ("documents", "findings", "missing_refs")):
         bad()
+    document_keys = ("doc_id", "file_name", "title", "document_type", "page_count", "sha256", "pdf_rel")
     for doc in record["documents"]:
-        if not _ok_keys(doc, ("doc_id", "file_name", "title", "document_type", "page_count", "sha256", "pdf_rel")):
+        if not (_ok_keys(doc, document_keys) or _ok_keys(doc, (*document_keys, EXTRACTED_TEXT_SHA256))):
             bad()
         if type(doc["page_count"]) is not int or doc["page_count"] < 1 or not all(
                 isinstance(doc[k], str) for k in ("doc_id", "file_name", "title", "document_type", "sha256", "pdf_rel")):
             bad()
+        if EXTRACTED_TEXT_SHA256 in doc:
+            digest = doc[EXTRACTED_TEXT_SHA256]
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                bad()
     for doc in record["documents"]:
         # kimlik/yol deseni: mutlak yol, '..', ayraç, sürücü RET (rapor yalnız vaka dizininden okur)
         if (not _DOC_ID_RE.match(doc["doc_id"]) or not _FILE_NAME_RE.match(doc["file_name"])

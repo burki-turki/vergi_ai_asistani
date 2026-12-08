@@ -7,6 +7,9 @@
 #   - --siki: eşleşmeyen alıntı varsa HİÇBİR ŞEY yazılmadan RET
 #   - ağ yok, alt süreç yok (enjekte çıkarıcı), PDF'ler değişmez, yazma yalnız demo kökünde
 #   - stdout yalnız yol + sayılar (alıntı/sayfa metni/belge içeriği yok)
+#   - P2: rapora mesele adayı + kanun atfı bölümleri eklenir; kaynak kaydı/kural yüklenemez veya
+#     denetim başarısız olursa `HATA: DAYANAK_DENETIMI_BASARISIZ` ve RAPOR YAZILMAZ;
+#     depo içinde data/ altında yalnız provisions.json ve documents.json okunur
 # ============================================================
 
 import hashlib
@@ -45,6 +48,11 @@ def summarize_and_exit():
 
 
 from ui import demo_case_review as C  # noqa: E402
+from ui.services import demo_p1_facts as F  # noqa: E402
+
+import issue_spotting_policy  # noqa: E402  (src/; Row 9 - yalnız içe aktarma)
+
+C.L.load_engine()  # gerçek motorun modülleri denetim kancasından ÖNCE içe aktarılsın (yan etki ölçümü temiz kalsın)
 
 TEBLIG = "İhbarname, mükellefe 10.02.2026 tarihinde tebliğ edilmiştir."
 TEXTS = {
@@ -133,10 +141,48 @@ def make_root(name, raw=None, *, spec_name="demo_spec.json"):
     return root
 
 
-def run(argv, *, extractor=None):
+def run(argv, *, extractor=None, engine=None):
     out, err = io.StringIO(), io.StringIO()
-    rc = C.main(argv, extractor=extractor or (lambda source: TEXTS[Path(source).name]), stdout=out, stderr=err)
+    rc = C.main(argv, extractor=extractor or (lambda source: TEXTS[Path(source).name]), engine=engine, stdout=out, stderr=err)
     return rc, out.getvalue(), err.getvalue()
+
+
+CIT_TEXTS = dict(TEXTS)
+CIT_TEXTS["ihbarname.pdf"] = ("SAYFA-BIR-BASLIK\nDüzenleme Tarihi: 05.02.2026\n" + TEBLIG + "\nEkler: Ek-1 Vergi İnceleme Raporu.\f"
+                              "SAYFA-IKI-BASLIK\n" + TEBLIG + "\nDayanak: 2577 sayılı İdari Yargılama Usulü Kanunu m.7/1 ve VUK m.341.\n"
+                              "Ek-2 (Bilirkişi görüşü) ekte sunulmuştur.\f")
+
+
+def cit_spec():
+    raw = spec_raw(with_bad_finding=False)
+    raw["bulgular"].append(finding(
+        "b05_dayanak", "ihbarname_001", 2, "2577 sayılı İdari Yargılama Usulü Kanunu m.7/1 ve VUK m.341.",
+        "legal_reference", "Dayanak atfı (örnek)", [{"value_type": "reference", "label": "Atıf", "value": "m.341"}]))
+    return raw
+
+
+def fake_engine(*, resolve=None):
+    def default_resolve(document_id, madde, fikra, bent):
+        if (document_id, madde, fikra, bent) == ("kanun_2577", "7", "1", None):
+            return {"finding_status": "provision_resolved_version_unknown", "resolved_provision_ids": ["kanun_2577_m7_f1"],
+                    "selected_provision": {"provision_id": "kanun_2577_m7_f1", "verification_state": "verified",
+                                           "locator": {"madde": "7", "fikra": "1", "bent": None}}}
+        return {"finding_status": "not_found", "resolved_provision_ids": [], "selected_provision": None}
+
+    return C.L.LegalEngine(
+        resolve=resolve or default_resolve,
+        documents_index={"kanun_2577": {"document_id": "kanun_2577", "kanun_no": "2577", "title": "İdari Yargılama Usulü Kanunu",
+                                        "short_title": "2577 sayılı İYUK"}},
+        prefix_table={"IYUK": "kanun_2577", "VUK": "kanun_213"},
+        issue_rule=issue_spotting_policy.apply_rule_legal_reference_fact,
+        finalize=issue_spotting_policy.finalize_candidates,
+        versions={"issue_policy": "1", "research_policy": "1"},
+        digest=lambda: {"provisions_sha256": "a" * 64, "documents_sha256": "b" * 64},
+    )
+
+
+def cit_extractor(source):
+    return CIT_TEXTS[Path(source).name]
 
 
 def pdf_state(root):
@@ -164,6 +210,11 @@ try:
           and "bulgu eşleşen: 3; alıntısı eşleşmeyen (uyarı): 1" in out and "atıf kaydı: 1" in out, out)
     check("stdout carries NO document content (no excerpt, no page text, no title)",
           not any(token in out for token in ("İhbarname, mükellefe", "SAYFA-BIR", "Bilirkişi", "Vergi inceleme raporu")))
+    check("P2 (real engine, texts without any statute citation): stdout adds the two count lines (0 candidates; 0 citations; 0 found)",
+          "hukuki mesele adayı: 0" in out and "kanun atfı: 0; kayıtta bulunan: 0" in out, out)
+    check("P2: the report carries both new sections with their explicit empty states and the audit table",
+          'id="bolum-meseleler"' in html and "<p>Mesele adayı yok.</p>" in html and 'id="bolum-kanun"' in html
+          and "<p>Tanınan biçimde kanun atfı bulunamadı.</p>" in html and 'id="bolum-denetim"' in html)
     check("the prepared case exists under vaka/<demo_id> with facts, labels and the result record",
           (root / "vaka" / "demo_001" / "case.json").is_file() and (root / "vaka" / "demo_001" / "demo_p1_sonuc.json").is_file()
           and (root / "vaka" / "demo_001" / "demo_content_labels.json").is_file()
@@ -192,6 +243,82 @@ try:
     case_after = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in (root / "vaka").rglob("*") if p.is_file()}
     check("re-running never rewrites the prepared case (vaka/ byte-identical)", case_before == case_after)
     check("two reports of the same case have identical content", outputs2[0].read_bytes() == outputs2[1].read_bytes())
+    EVENTS.update(on=True, net=[], proc=[], opened=[], writes=[])
+    rc3, out3, err3 = run(["--demo-root", str(root)])
+    EVENTS["on"] = False
+    data_dir = norm(REPO_ROOT / "data")
+    data_reads = sorted({os.path.relpath(p, data_dir) for p in EVENTS["opened"] if p.startswith(data_dir)})
+    check("P2-9: re-rendering an existing case with the REAL engine opens, inside the repo's data/, ONLY provisions.json and documents.json",
+          rc3 == 0 and data_reads == ["documents.json", "provisions.json"], str(data_reads))
+    check("P2-9: ... writes only inside the demo root, starts no process, makes no network call, opens no decoy and no .env",
+          bool(EVENTS["writes"]) and all(w.startswith(root_real) for w in EVENTS["writes"]) and EVENTS["net"] == [] and EVENTS["proc"] == []
+          and not [p for p in EVENTS["opened"] if "beklenen_degerlendirme" in p or os.path.basename(p) == ".env"])
+    check("P2-11: that run changed nothing in vaka/ (the P2 analysis is computed at report time, never stored in the case)",
+          case_after == {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in (root / "vaka").rglob("*") if p.is_file()})
+
+    # ================= P2: atıflı sentetik dosya, enjekte motor
+    root_c = make_root("kok_p2", cit_spec())
+    rc_c, out_c, err_c = run(["--demo-root", str(root_c)], extractor=cit_extractor, engine=fake_engine())
+    html_c = next(iter(sorted((root_c / "cikti").glob("inceleme_*.html")))).read_text(encoding="utf-8") if rc_c == 0 else ""
+    check("P2: a file with two statute citations: exit 0; stdout counts 1 candidate, 2 citations, 1 found in the register",
+          rc_c == 0 and err_c == "" and "hukuki mesele adayı: 1" in out_c and "kanun atfı: 2; kayıtta bulunan: 1" in out_c, out_c + err_c)
+    check("P2: stdout still carries NO document content (no citation text, no law name)",
+          not any(token in out_c for token in ("2577", "VUK", "İdari Yargılama", "Dayanak")))
+    check("P2: the report shows the candidate, both citations with their register state, and the finding keeps its own preparer",
+          'id="mesele-issue_001"' in html_c and "Kayıtta bulundu" in html_c and "Bu kanun yazılımın kaynak kaydında yok" in html_c
+          and re.search(r'id="bulgu-b05_dayanak">.*?<dt>Hazırlayan</dt><dd class="hazirlayan">Önceden hazırlanmış örnek</dd>', html_c, re.S) is not None)
+
+    case_c = root_c / "vaka" / "demo_001"
+    text_c = case_c / "documents" / "ihbarname_001" / "extracted" / "ihbarname_001.txt"
+    original_text_c = text_c.read_bytes()
+    old_reports_c = {path.name: path.read_bytes() for path in (root_c / "cikti").glob("*.html")}
+    text_c.write_bytes(original_text_c.replace(b"SAYFA-IKI-BASLIK", b"YENI-BASLIK", 1))
+    rc_drift, out_drift, err_drift = run(["--demo-root", str(root_c)], engine=fake_engine())
+    check("CLI refuses changed extracted bytes even with unchanged page count and finding excerpts",
+          rc_drift == 1 and not out_drift and err_drift.strip() == "HATA: SONUC_KAYDI_GECERSIZ")
+    text_c.write_bytes(original_text_c)
+    result_c = case_c / F.RESULT_NAME
+    legacy_c = json.loads(result_c.read_text(encoding="utf-8"))
+    for doc in legacy_c["documents"]:
+        del doc[F.EXTRACTED_TEXT_SHA256]
+    result_c.write_text(json.dumps(legacy_c, ensure_ascii=False), encoding="utf-8")
+    legacy_bytes_c = result_c.read_bytes()
+    rc_legacy, out_legacy, err_legacy = run(["--demo-root", str(root_c)], engine=fake_engine())
+    check("CLI tells the operator that the legacy case has no text digest",
+          rc_legacy == 1 and not out_legacy and err_legacy.strip() == "HATA: METIN_OZETI_YOK")
+    check("neither refused run writes a report or silently upgrades the legacy case",
+          old_reports_c == {path.name: path.read_bytes() for path in (root_c / "cikti").glob("*.html")}
+          and result_c.read_bytes() == legacy_bytes_c)
+
+    def exploding_resolve(*args):
+        raise RuntimeError("GİZLİ İÇERİK kayıt çöktü")
+
+    root_f = make_root("kok_p2_hata", cit_spec())
+    rc_f, out_f, err_f = run(["--demo-root", str(root_f)], extractor=cit_extractor, engine=fake_engine(resolve=exploding_resolve))
+    check("P2-8: the register check fails during the analysis: 'HATA: DAYANAK_DENETIMI_BASARISIZ', exit 1, empty stdout, no message/traceback",
+          rc_f == 1 and err_f.strip() == "HATA: DAYANAK_DENETIMI_BASARISIZ" and out_f == "" and "GİZLİ" not in err_f and "Traceback" not in err_f, err_f)
+    check("P2-8: ... and NO report file was written (a half report could be read as 'no citation')",
+          not list((root_f / "cikti").glob("*.html")))
+    rc_f2, out_f2, err_f2 = run(["--demo-root", str(root_f)], extractor=cit_extractor, engine=fake_engine())
+    check("P2-8: with a working engine the same prepared case then renders (nothing was left half-done)",
+          rc_f2 == 0 and "vaka: mevcut, yeniden hazırlanmadı" in out_f2 and len(list((root_f / "cikti").glob("*.html"))) == 1, err_f2)
+    rc_f3, out_f3, err_f3 = run(["--demo-root", str(root_f)], extractor=cit_extractor, engine=fake_engine(resolve=exploding_resolve))
+    check("P2-8: a failing check on an already prepared case writes no NEW report (still exactly one)",
+          rc_f3 == 1 and err_f3.strip() == "HATA: DAYANAK_DENETIMI_BASARISIZ" and len(list((root_f / "cikti").glob("*.html"))) == 1)
+
+    def broken_loader():
+        raise C.L.LegalCheckError()
+
+    root_g = make_root("kok_p2_yukleme", cit_spec())
+    original_loader = C.L.load_engine
+    C.L.load_engine = broken_loader
+    try:
+        rc_g, out_g, err_g = run(["--demo-root", str(root_g)], extractor=cit_extractor)
+    finally:
+        C.L.load_engine = original_loader
+    check("P2-8: the source register / rule cannot be LOADED: closed code, exit 1, and NOTHING is created (no vaka/, no cikti/)",
+          rc_g == 1 and err_g.strip() == "HATA: DAYANAK_DENETIMI_BASARISIZ" and out_g == ""
+          and not (root_g / "vaka").exists() and not (root_g / "cikti").exists(), err_g)
 
     # ================= --spec açık yol
     root_s = make_root("kok_spec", raw=False)

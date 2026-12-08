@@ -21,14 +21,16 @@ import hashlib
 import html
 import json
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
 from ui.services.demo_p1_facts import (
-    CHECK_FOUND, MATCH_NO, MATCH_NOPAGE, MATCH_OK, LABELS_NAME, RESULT_NAME,
+    CHECK_FOUND, EXTRACTED_TEXT_SHA256, MATCH_NO, MATCH_NOPAGE, MATCH_OK, LABELS_NAME, RESULT_NAME,
     find_excerpt, validate_result_record,
 )
-from ui.services.demo_p1_spec import DemoError, ORIGIN_LABELS
+from ui.services.demo_p1_spec import DemoError, ORIGIN_LABELS, _FILE_NAME_RE
+from path_containment import PathContainmentError, resolve_existing, validate_segment
 
 MATCH_LABELS = {MATCH_OK: "EŞLEŞTİ", MATCH_NO: "EŞLEŞMEDİ", MATCH_NOPAGE: "SAYFA YOK"}
 SYSTEM_LABEL = ORIGIN_LABELS["sistem"]
@@ -55,18 +57,82 @@ mark{background:#ffe066}
 # ----------------------------------------------------------------
 
 
+class MissingTextDigestError(DemoError):
+    """Eski sonuç kaydı P1 için okunabilir, P2 için metin özeti gerekir."""
+
+    def __init__(self):
+        self.code = "METIN_OZETI_YOK"
+        Exception.__init__(self, self.code)
+
+
 @dataclass(frozen=True)
 class ReportData:
     record: dict
     pages_by_doc: dict   # doc_id -> tuple(sayfa metinleri)
     pdf_uri: dict        # doc_id -> "file:///…pdf" veya None
     pdf_state: dict      # doc_id -> "tamam" | "degismis" | "yok"
+    text_integrity_verified: bool = False
 
 
-def _read_text(path: Path) -> str:
+@dataclass(frozen=True)
+class ReportExtension:
+    """Rapora eklenen bölümler (P2). Alanların TÜMÜ, üreten modülün KAÇIŞLADIĞI hazır HTML'dir.
+    Uzantı verilmezse rapor P1 çıktısıyla bayt-aynıdır. Uzantı, P1 bulgularının "Hazırlayan"
+    satırını DEĞİŞTİREMEZ: yalnız üst not, özet eki, gezinme, bulgu bloğuna ek satır, ek bölüm."""
+    css: str             # <style> içine eklenen ek kurallar (sabit metin)
+    intro_note: str      # üstteki açıklama notunun yerine geçer
+    summary_suffix: str  # özet satırının sonuna eklenir
+    nav: str             # özet satırından sonra
+    finding_rows: dict   # fact_id -> bulgu bloğunun <dl>'sine eklenecek <dt>/<dd> satırları
+    sections: str        # P1 bölümlerinden sonra
+
+
+def resolve_case_file(case_dir: Path, relative_path, *, allow_missing: bool = False) -> Path | None:
+    """Vaka kökü altındaki her bileşeni doğrular. Yalnız gerçekten eksik girdiler isteğe bağlıdır."""
+    case_dir = Path(case_dir)
+    parts = Path(relative_path).parts
     try:
-        with open(str(path), "rb") as handle:
-            return handle.read().decode("utf-8")
+        if not parts:
+            raise DemoError("DIZIN_GUVENSIZ")
+        for part in parts[:-1]:
+            validate_segment(part)
+        # P1'in PDF adı kuralı zaten tek bir dosya adı tanımlar ve ad içinde ardışık noktalara izin verir.
+        if not _FILE_NAME_RE.fullmatch(parts[-1]):
+            validate_segment(parts[-1])
+
+        root_info = os.lstat(case_dir)
+        if (not stat.S_ISDIR(root_info.st_mode)
+                or getattr(root_info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise DemoError("DIZIN_GUVENSIZ")
+        root = resolve_existing(case_dir, root=case_dir)
+        candidate = root
+        for index, part in enumerate(parts):
+            candidate = candidate / part
+            try:
+                info = os.lstat(candidate)
+            except FileNotFoundError:
+                if allow_missing:
+                    return None
+                raise DemoError("SONUC_KAYDI_GECERSIZ") from None
+            expected_kind = stat.S_ISREG if index == len(parts) - 1 else stat.S_ISDIR
+            if (not expected_kind(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise DemoError("DIZIN_GUVENSIZ")
+        resolved = resolve_existing(candidate, root=root)
+        if resolved != candidate:
+            raise DemoError("DIZIN_GUVENSIZ")
+        return resolved
+    except (OSError, PathContainmentError):
+        raise DemoError("DIZIN_GUVENSIZ") from None
+
+
+def _read_text(case_dir: Path, relative_path, *, expected_digest=None) -> str:
+    path = resolve_case_file(case_dir, relative_path)
+    try:
+        data = path.read_bytes()
+        if expected_digest is not None and hashlib.sha256(data).hexdigest() != expected_digest:
+            raise DemoError("SONUC_KAYDI_GECERSIZ")
+        return data.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         raise DemoError("SONUC_KAYDI_GECERSIZ") from None
 
@@ -78,31 +144,39 @@ def _split(text: str) -> list:
     return pages
 
 
-def load_report_data(case_dir) -> ReportData:
+def load_report_data(case_dir, *, require_text_integrity: bool = False) -> ReportData:
     """Yalnız vaka dizinindeki sonuç kaydını, belge metinlerini ve PDF kopyalarını okur."""
     case_dir = Path(case_dir)
     if not case_dir.is_dir():
         raise DemoError("VAKA_YOK")
     try:
-        record = validate_result_record(json.loads(_read_text(case_dir / RESULT_NAME)))
+        record = validate_result_record(json.loads(_read_text(case_dir, RESULT_NAME)))
     except ValueError:
         raise DemoError("SONUC_KAYDI_GECERSIZ") from None
+    documents = record["documents"]
+    has_text_digests = bool(documents) and all(EXTRACTED_TEXT_SHA256 in doc for doc in documents)
+    if require_text_integrity and not has_text_digests:
+        raise MissingTextDigestError()
     pages_by_doc, pdf_uri, pdf_state = {}, {}, {}
-    for doc in record["documents"]:
-        pages = _split(_read_text(case_dir / "documents" / doc["doc_id"] / "extracted" / f"{doc['doc_id']}.txt"))
+    for doc in documents:
+        relative_text = Path("documents") / doc["doc_id"] / "extracted" / f"{doc['doc_id']}.txt"
+        pages = _split(_read_text(case_dir, relative_text, expected_digest=doc.get(EXTRACTED_TEXT_SHA256)))
         if len(pages) != doc["page_count"]:
             raise DemoError("SONUC_KAYDI_GECERSIZ")
         pages_by_doc[doc["doc_id"]] = tuple(pages)
-        pdf_path = case_dir / doc["pdf_rel"]
+        pdf_path = resolve_case_file(case_dir, doc["pdf_rel"], allow_missing=True)
+        digest = None
         try:
-            with open(str(pdf_path), "rb") as handle:
-                digest = hashlib.sha256(handle.read()).hexdigest()
+            if pdf_path is not None:
+                digest = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         except OSError:
+            pass
+        if digest is None:
             pdf_uri[doc["doc_id"]], pdf_state[doc["doc_id"]] = None, "yok"
             continue
-        pdf_uri[doc["doc_id"]] = Path(os.path.abspath(str(pdf_path))).as_uri()
+        pdf_uri[doc["doc_id"]] = pdf_path.as_uri()
         pdf_state[doc["doc_id"]] = "tamam" if digest == doc["sha256"] else "degismis"
-    return ReportData(record, pages_by_doc, pdf_uri, pdf_state)
+    return ReportData(record, pages_by_doc, pdf_uri, pdf_state, text_integrity_verified=has_text_digests)
 
 
 # ----------------------------------------------------------------
@@ -152,7 +226,7 @@ def _match_sentence(match: str, doc: dict, page: int) -> str:
     return f'<dd class="eslesmedi">{MATCH_LABELS[match]} — belirtilen fiziksel sayfa ({number}) belgede yok.</dd>'
 
 
-def _finding_block(data: ReportData, item: dict, docs: dict, *, warning: bool) -> str:
+def _finding_block(data: ReportData, item: dict, docs: dict, *, warning: bool, extra_rows: str = "") -> str:
     doc = docs[item["doc_id"]]
     cls = "bulgu uyari" if warning else "bulgu"
     return (
@@ -165,6 +239,7 @@ def _finding_block(data: ReportData, item: dict, docs: dict, *, warning: bool) -
         f'<dt>Fiziksel sayfa</dt><dd>{int(item["page"])} / {int(doc["page_count"])}</dd>'
         f'<dt>Alıntı</dt><dd><q>{_e(item["excerpt"])}</q></dd>'
         f'<dt>Bağlantı</dt>{_link(data, doc["doc_id"], item["page"])}'
+        f"{extra_rows}"
         "</dl>"
         f'{_page_text_block(data, doc, item["page"], item["excerpt"], highlight=item["match"] == MATCH_OK)}'
         "</section>"
@@ -231,7 +306,11 @@ def _missing_ref_block(data: ReportData, item: dict, docs: dict) -> str:
 # ----------------------------------------------------------------
 
 
-def render_html(data: ReportData) -> str:
+_DEFAULT_INTRO_NOTE = ('<div class="not">Bu rapor yalnız sentetik örnek belgelerle çalışır. Hukuki sonuç, görüş veya karar içermez. '
+                       "Yazılım bu raporda hukuki bir sonuç cümlesi üretmez.</div>")
+
+
+def render_html(data: ReportData, extension: ReportExtension = None) -> str:
     record = data.record
     docs = {doc["doc_id"]: doc for doc in record["documents"]}
     matched = [f for f in record["findings"] if f["written"]]
@@ -239,14 +318,14 @@ def render_html(data: ReportData) -> str:
     refs = record["missing_refs"]
     unmatched_refs = [r for r in refs if not r["citation_written"]]
     warnings = len(unmatched) + len(unmatched_refs)
+    extra_rows = extension.finding_rows if extension is not None else {}
 
     parts = [
         '<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8">',
         "<title>DEMO — Dosya İnceleme Raporu (sentetik)</title>",
-        f"<style>{_CSS}</style></head><body>",
+        f"<style>{_CSS}{extension.css if extension is not None else ''}</style></head><body>",
         '<div class="bant">DEMO — SENTETİK</div>',
-        '<div class="not">Bu rapor yalnız sentetik örnek belgelerle çalışır. Hukuki sonuç, görüş veya karar içermez. '
-        "Yazılım bu raporda hukuki bir sonuç cümlesi üretmez.</div>",
+        extension.intro_note if extension is not None else _DEFAULT_INTRO_NOTE,
         "<h1>Dosya İnceleme Raporu</h1>",
         '<div class="not"><strong>Nasıl okunur?</strong> Her bulguda iki bilgi AYRI satırlardadır: '
         "<em>Hazırlayan</em> bulguyu kimin hazırladığını gösterir; <em>Alıntı eşleşmesi</em> ayrı bir kontroldür ve alıntının "
@@ -254,7 +333,12 @@ def render_html(data: ReportData) -> str:
         "<em>Fiziksel sayfa</em>, PDF'in kaçıncı sayfası olduğunu gösterir; belge üzerinde basılı sayfa numarasıyla "
         "aynı olmayabilir.</div>",
         f"<p>Belge: {len(record['documents'])} · Eşleşen bulgu: {len(matched)} · "
-        f"Alıntısı eşleşmeyen: {warnings} · Atıf kaydı: {len(refs)}</p>",
+        f"Alıntısı eşleşmeyen: {warnings} · Atıf kaydı: {len(refs)}"
+        f"{extension.summary_suffix if extension is not None else ''}</p>",
+    ]
+    if extension is not None:
+        parts.append(extension.nav)
+    parts += [
         "<h2>Belgeler</h2><table><tr><th>Belge</th><th>Dosya</th><th>Kimlik</th><th>Fiziksel sayfa sayısı</th>"
         "<th>PDF</th></tr>",
     ]
@@ -278,7 +362,8 @@ def render_html(data: ReportData) -> str:
                 f'<td>{_e(docs[item["doc_id"]]["title"])}</td><td>{int(item["page"])}</td>'
                 f'<td>{_e(ORIGIN_LABELS[item["origin"]])}</td><td>{MATCH_LABELS[item["match"]]}</td></tr>')
         parts.append("</table>")
-        parts.extend(_finding_block(data, item, docs, warning=False) for item in matched)
+        parts.extend(_finding_block(data, item, docs, warning=False, extra_rows=extra_rows.get(item["fact_id"], ""))
+                     for item in matched)
     else:
         parts.append("<p>Eşleşen bulgu yok.</p>")
 
@@ -306,5 +391,7 @@ def render_html(data: ReportData) -> str:
     else:
         parts.append("<p>Yok.</p>")
 
+    if extension is not None:
+        parts.append(extension.sections)
     parts.append("</body></html>")
     return "\n".join(parts) + "\n"
