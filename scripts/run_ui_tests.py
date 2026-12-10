@@ -62,6 +62,7 @@ import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import ntpath
 import os
 import re
 import stat
@@ -1009,11 +1010,50 @@ def collect_parent_secret_values(parent_env):
     return values
 
 
-def scan_bytes_for_secrets(data, parent_values):
+def safe_directory_log_values(parent_env, repo_root):
+    """Identify Git-configured aliases for this exact Windows checkout path."""
+    if not re.fullmatch(r"[A-Za-z]:[\\/].+", repo_root):
+        return set()
+    env = {name.upper(): value for name, value in parent_env.items()}
+    count = env.get("GIT_CONFIG_COUNT", "")
+    if not re.fullmatch(r"[0-9]{1,9}", count):
+        return set()
+    candidates = {}
+    for name, value in env.items():
+        slot = re.fullmatch(r"GIT_CONFIG_VALUE_(0|[1-9][0-9]{0,8})", name)
+        if not slot or int(slot[1]) >= int(count) or env.get(f"GIT_CONFIG_KEY_{slot[1]}") != "safe.directory":
+            continue
+        if not re.fullmatch(r'[A-Za-z]:[\\/][^<>:"|?*\x00-\x1f]+', value):
+            continue
+        if any(part in ("", ".", "..") for part in re.split(r"[\\/]", value[3:])):
+            continue
+        if ntpath.normcase(value) == ntpath.normcase(repo_root):
+            candidates[name] = value.encode("utf-8", "replace")
+    # An identical byte value from any other denied variable remains a secret candidate.
+    other_values = collect_parent_secret_values({name: value for name, value in env.items() if name not in candidates})
+    return set(candidates.values()).difference(other_values)
+
+
+def _has_unexplained_path_match(data, value):
+    # Exempt only the two observed forms: a traceback filename or the final
+    # parenthesized path on a test assertion line. Check every occurrence.
+    component = rb'[^\\/<>:"|?*()\x00-\x1f]+'
+    path = rb"(?P<root>" + re.escape(value) + rb")(?P<child>(?:[\\/]" + component + rb")+)"
+    frames = re.compile(rb'^ *File "' + path + rb'", line [0-9]+[^\r\n]*\r?$', re.MULTILINE)
+    checks = re.compile(rb"^(?:PASS|FAIL) [^\r\n]*? \(" + path + rb"\)[ \t]*\r?$", re.MULTILINE)
+    explained = set()
+    for pattern in (frames, checks):
+        for match in pattern.finditer(data):
+            if all(part.strip() not in (b"", b".", b"..") for part in re.split(rb"[\\/]", match["child"][1:])):
+                explained.add(match.start("root"))
+    return any(match.start() not in explained for match in re.finditer(re.escape(value), data))
+
+
+def scan_bytes_for_secrets(data, parent_values, *, repo_path_values=()):
     """Returns list of pattern class names hit (never the matched text)."""
     hits = []
     for value in parent_values:
-        if value and value in data:
+        if value and value in data and (value not in repo_path_values or _has_unexplained_path_match(data, value)):
             hits.append("parent_env_value")
             break
     for cls, rx in SECRET_PATTERNS:
@@ -2472,6 +2512,7 @@ class Sweep:
         integ["process_residue"] = [f for f in self.integrity_failures if f["kind"] == "PROCESS_RESIDUE"]
         # secret scan (I.2 5)
         parent_values = collect_parent_secret_values(self.parent_env)
+        repo_path_values = safe_directory_log_values(self.parent_env, self.repo_root)
         scan = []
         files_scanned = 0  # B2-R1: count files actually read (a never-spawned module has no logs)
         for m in self.report["modules"]:
@@ -2482,7 +2523,7 @@ class Sweep:
                 except OSError:
                     continue
                 files_scanned += 1
-                hits = scan_bytes_for_secrets(data, parent_values)
+                hits = scan_bytes_for_secrets(data, parent_values, repo_path_values=repo_path_values)
                 if hits:
                     scan.append({"file": os.path.basename(m[key]), "classes": hits})
         integ["secret_scan"] = {"files_scanned": files_scanned, "hits": scan}

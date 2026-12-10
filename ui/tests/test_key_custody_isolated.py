@@ -10,12 +10,14 @@ import asyncio
 import base64
 import contextlib
 import csv
+import ctypes
 import inspect
 import importlib
 import io
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -25,6 +27,7 @@ import threading
 import time
 from urllib.parse import urlencode
 from pathlib import Path
+from unittest.mock import patch
 
 
 UI_DIR = Path(__file__).resolve().parent.parent
@@ -73,6 +76,172 @@ def expect_raises(exc_type, function, label):
         check(label, False, f"unexpected exception: {type(error).__name__}: {error}")
     else:
         check(label, False, "no exception raised")
+
+
+class _InitialCustodyFailure(Exception):
+    """End only the checks that depend on a successfully initialized fixture."""
+
+
+def _create_file_observer(create_file, record_denial):
+    invalid_handle = ctypes.c_void_p(-1).value
+
+    def observed(*args):
+        handle = create_file(*args)
+        # WinDLL(use_last_error=True) exposes the syscall error in ctypes' private,
+        # thread-local slot. Read it before any observation and restore that same slot.
+        last_error = ctypes.get_last_error()
+        try:
+            if handle == invalid_handle and last_error == 5:
+                record_denial(args[0], args[4], args[5], last_error)
+            return handle
+        finally:
+            ctypes.set_last_error(last_error)
+
+    return observed
+
+
+def _create_file_object(kc, target, filename, disposition, flags):
+    candidate = Path(filename)
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        return "UNKNOWN"
+    fixture = target.parents[2]
+    if flags & kc._FILE_FLAG_BACKUP_SEMANTICS:
+        if disposition != kc._OPEN_EXISTING:
+            return "UNKNOWN"
+        if candidate == Path(fixture.anchor):
+            return "VOLUME_ROOT"
+        if candidate in fixture.parents:
+            return "ANCESTOR_DIRECTORY"
+        if candidate == fixture:
+            return "FIXTURE_ROOT"
+        if candidate == target.parent.parent:
+            return "CUSTODY_APP_DIRECTORY"
+        if candidate == target.parent:
+            return "CUSTODY_KEY_DIRECTORY"
+    elif candidate == target and disposition == kc._OPEN_EXISTING:
+        return "KEY_FILE"
+    elif candidate == target.with_name(kc._LOCK_FILE_NAME) and disposition == kc._OPEN_ALWAYS:
+        return "MUTATION_LOCK"
+    elif (disposition == kc._CREATE_NEW and candidate.parent == target.parent
+          and re.fullmatch(r"\." + re.escape(target.name) + r"\.[0-9a-f]{32}\.tmp", candidate.name)):
+        return "KEY_TEMP_FILE"
+    return "UNKNOWN"
+
+
+@contextlib.contextmanager
+def _observe_initialize_create_file(kc, target, denials):
+    kernel = kc._windows_api().kernel32
+    operations = {kc._OPEN_EXISTING: "OPEN_EXISTING", kc._OPEN_ALWAYS: "OPEN_ALWAYS",
+                  kc._CREATE_NEW: "CREATE_NEW"}
+
+    def record(filename, disposition, flags, last_error):
+        # Keep at most two records. Any second denial makes attribution ambiguous.
+        if len(denials) < 2:
+            try:
+                kind = _create_file_object(kc, target, filename, disposition, flags)
+                operation = operations.get(disposition, "UNKNOWN")
+            except Exception:
+                kind, operation = "UNKNOWN", "UNKNOWN"
+            denials.append((kind, operation, last_error))
+
+    with patch.object(kernel, "CreateFileW", _create_file_observer(kernel.CreateFileW, record)):
+        yield
+
+
+def _check_create_file_observer():
+    """Check the same wrapper with a fake syscall and a recorder that clobbers last-error."""
+    saved = ctypes.get_last_error()
+    invalid = ctypes.c_void_p(-1).value
+    args = ("synthetic", 1, 2, None, 3, 4, None)
+    records = []
+    calls = []
+
+    def record(*values):
+        records.append(values)
+        ctypes.set_last_error(87)
+
+    exception = RuntimeError("synthetic call failure")
+
+    def raising(*received):
+        calls.append(received)
+        ctypes.set_last_error(123)
+        raise exception
+
+    try:
+        outcomes = []
+        for handle, error in ((42, 5), (invalid, 2), (invalid, 5)):
+            def fake(*received):
+                calls.append(received)
+                ctypes.set_last_error(error)
+                return handle
+
+            returned = _create_file_observer(fake, record)(*args)
+            outcomes.append((returned, ctypes.get_last_error()))
+        propagated = False
+        try:
+            _create_file_observer(raising, record)(*args)
+        except RuntimeError as caught:
+            propagated = caught is exception and ctypes.get_last_error() == 123
+    finally:
+        ctypes.set_last_error(saved)
+    check("CreateFileW observation preserves arguments, return, exception and ctypes last-error",
+          calls == [args] * 4 and outcomes == [(42, 5), (invalid, 2), (invalid, 5)] and propagated)
+    check("CreateFileW records only an invalid handle with direct access denied",
+          records == [("synthetic", 3, 4, 5)])
+
+
+def capture_initialize(admin, create_file_probe=None):
+    """Keep the real CLI call while recording safe metadata before it catches the error."""
+    stdout, stderr = io.StringIO(), io.StringIO()
+    initialize = admin.initialize_local_key_file
+    stages = {
+        "resolve_local_key_path": "CUSTODY_PATH",
+        "_trusted_namespace": "CUSTODY_NAMESPACE",
+        "_open_directory": "CUSTODY_DIRECTORY",
+        "_create_secure_directory": "CUSTODY_DIRECTORY_CREATE",
+        "_validate_handle_path": "CUSTODY_HANDLE_PATH",
+        "_validate_private_dacl": "CUSTODY_DACL",
+        "_current_user_sid": "CUSTODY_TOKEN",
+        "_private_security_attributes": "CUSTODY_SECURITY_DESCRIPTOR",
+        "_create_file_handle": "CUSTODY_HANDLE_OPEN",
+        "_mutation_lock": "CUSTODY_LOCK",
+        "_write_secure_temporary": "CUSTODY_TEMP_WRITE",
+        "_publish_payload": "CUSTODY_PUBLISH",
+    }
+    error_detail = "stage=INIT_UNKNOWN"
+
+    def observe():
+        nonlocal error_detail
+        try:
+            with create_file_probe if create_file_probe is not None else contextlib.nullcontext():
+                return initialize()
+        except Exception as exc:
+            stage = "INIT_UNKNOWN"
+            frame = exc.__traceback__
+            while frame is not None:
+                stage = stages.get(frame.tb_frame.f_code.co_name, stage)
+                frame = frame.tb_next
+            cause = exc
+            for _ in range(8):
+                if cause.__cause__ is None:
+                    break
+                cause = cause.__cause__
+            error_detail = f"stage={stage} error={type(exc).__name__} cause={type(cause).__name__}"
+            for field in ("winerror", "errno"):
+                number = getattr(cause, field, None)
+                if type(number) is int:
+                    error_detail += f" {field}={number}"
+            raise
+
+    with patch.object(admin, "initialize_local_key_file", observe):
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            try:
+                rc = admin.main(["initialize"])
+            except Exception as exc:
+                rc = None
+                if error_detail == "stage=INIT_UNKNOWN":
+                    error_detail = f"stage=INIT_CLI error={type(exc).__name__}"
+    return rc, stdout.getvalue() + stderr.getvalue(), error_detail
 
 
 def _encoded(length: int) -> str:
@@ -269,12 +438,27 @@ try:
             "repository-contained custody path is rejected",
         )
 
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            init_rc = admin.main(["initialize"])
-        init_output = stdout.getvalue() + stderr.getvalue()
-        check("operator initialization succeeds", init_rc == 0 and path.is_file())
+        sentinel = "synthetic initialization failure detail must stay private"
+        with patch.object(admin, "initialize_local_key_file", side_effect=PermissionError(13, sentinel)):
+            refusal_rc, refusal_output, refusal_detail = capture_initialize(admin)
+        check("initialization diagnostic preserves the first error class and errno without copying the CLI message",
+              refusal_rc == 2 and sentinel in refusal_output and sentinel not in refusal_detail
+              and "error=PermissionError" in refusal_detail and "errno=13" in refusal_detail and not path.exists())
+
+        denials = []
+        probe = None
+        if os.name == "nt":
+            _check_create_file_observer()
+            probe = _observe_initialize_create_file(kc, path, denials)
+        init_rc, init_output, init_detail = capture_initialize(admin, probe)
+        if denials:
+            kind, operation, winerror = denials[0] if len(denials) == 1 else ("UNKNOWN", "UNKNOWN", 5)
+            init_detail += f" createfilew_object={kind} createfilew_operation={operation} createfilew_winerror={winerror}"
+        created = path.is_file()
+        check("operator initialization succeeds", init_rc == 0 and created,
+              f"init_rc={init_rc} file_present={created} {init_detail}")
+        if init_rc != 0 or not created:
+            raise _InitialCustodyFailure
         check("operator initialization identifies destination and key id", str(path) in init_output and "current_key_id=" in init_output)
 
         document_after_init = json.loads(path.read_text(encoding="utf-8"))
@@ -944,6 +1128,8 @@ try:
         os.environ["VERGI_KEY_PROVIDER_KIND"] = "local_file"
 
         check("no .env file is opened", opened_env_files == [], repr(opened_env_files))
+except _InitialCustodyFailure:
+    pass
 finally:
     if original_local_app_data is None:
         os.environ.pop("LOCALAPPDATA", None)

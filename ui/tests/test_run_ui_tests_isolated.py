@@ -96,6 +96,59 @@ GUARD_PATH = REPO_ROOT / "scripts" / "sweep_env_guard.py"
 IS_WIN = sys.platform == "win32"
 MODULE_NAME = "test_run_ui_tests_isolated"
 
+
+def windows_account_sid(account):
+    from ctypes import wintypes as wt
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    lookup = advapi.LookupAccountNameW
+    lookup.argtypes = (wt.LPCWSTR, wt.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(wt.DWORD),
+                       wt.LPWSTR, ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD))
+    lookup.restype = wt.BOOL
+    sid_size, domain_size, use = wt.DWORD(), wt.DWORD(), wt.DWORD()
+    lookup(None, account, None, ctypes.byref(sid_size), None, ctypes.byref(domain_size), ctypes.byref(use))
+    if not sid_size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    sid = ctypes.create_string_buffer(sid_size.value)
+    domain = ctypes.create_unicode_buffer(max(domain_size.value, 1))
+    if not lookup(None, account, sid, ctypes.byref(sid_size), domain, ctypes.byref(domain_size), ctypes.byref(use)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    convert = advapi.ConvertSidToStringSidW
+    convert.argtypes = (ctypes.c_void_p, ctypes.POINTER(wt.LPWSTR))
+    convert.restype = wt.BOOL
+    value = wt.LPWSTR()
+    if not convert(sid, ctypes.byref(value)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    kernel.LocalFree.argtypes = (ctypes.c_void_p,)
+    kernel.LocalFree.restype = ctypes.c_void_p
+    try:
+        return value.value
+    finally:
+        kernel.LocalFree(ctypes.cast(value, ctypes.c_void_p))
+
+
+def verify_icacls_private(output, directory, user_sid, resolve_sid):
+    entries = []
+    prefix = str(directory) + " "
+    for line in output.splitlines():
+        account, separator, rights = line.strip().partition(":(")
+        if not separator:
+            continue
+        if account.casefold().startswith(prefix.casefold()):
+            account = account[len(prefix):].strip()
+        rights = ("(" + rights).strip()
+        if not account or not re.fullmatch(r"(?:\([A-Z]+\)){3}", rights):
+            return False
+        if set(re.findall(r"\(([A-Z]+)\)", rights)) != {"OI", "CI", "F"}:
+            return False
+        try:
+            entries.append(resolve_sid(account))
+        except (OSError, KeyError):
+            return False
+    return len(entries) == 3 and set(entries) == {user_sid, runner.SDDL_SYSTEM, runner.SDDL_ADMINS}
+
+
 INHERIT_GUARD_KEYS = (
     "PYTHONPATH", "PYTHONNOUSERSITE", runner.GUARD_LEDGER_ENV, runner.GUARD_RUN_ID_ENV,
     runner.GUARD_PARENT_PID_ENV,
@@ -572,21 +625,37 @@ try:
         if IS_WIN:
             acl = report["run_dir_acl"]
             check("nested A: run dir DACL verified private by the runner (ctypes)", acl["dacl_ok"] and acl["dacl_problems"] == [], acl)
-            ic = subprocess.run(["icacls", str(run_dir)], capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
-            first = ic.split("Successfully")[0]
-            entries = [ln.strip() for ln in first.splitlines() if ":(" in ln]
-            names = [e.split(":(")[0].split("\\")[-1].lower() for e in entries]
-            names = [n.replace(str(run_dir).lower(), "").strip() for n in names]
-            check("nested A: icacls shows exactly 3 ACEs, none inherited", len(entries) == 3 and "(I)" not in first, first)
-            check("nested A: icacls trustees are user/SYSTEM/Administrators only",
-                  set(n.split()[-1] for n in names) == {os.environ.get("USERNAME", "").lower(), "system", "administrators"}, names)
-            check("nested A: icacls shows no CodexSandboxUsers / foreign trustee", "codexsandbox" not in first.lower())
+            ic = subprocess.run(["icacls", str(run_dir)], capture_output=True, timeout=60)
+            check("nested A: icacls succeeded", ic.returncode == 0, ic.returncode)
+            check("nested A: icacls shows exactly the token user, SYSTEM and Administrators with explicit inheritable Full Control",
+                  ic.returncode == 0 and verify_icacls_private(ic.stdout.decode("oem", "replace"),
+                                                              run_dir, runner._Win32().current_user_sid(),
+                                                              windows_account_sid))
         else:
             skip_info("run dir DACL check", "POSIX: 0o700 verified by the runner itself; Windows-only icacls cross-check")
             check("nested A: POSIX run dir mode 700", stat.S_IMODE(os.stat(run_dir).st_mode) == 0o700)
         # 13. no env values / DSN / password in JSON (fake values injected below in nested B)
         # 23. logs private, raw
         check("nested A: raw stdout log kept verbatim for diagnostics", (run_dir / "logs" / "test_e_fail.stdout.bin").read_bytes().startswith(b"PASS a"))
+
+    acl_user = "S-1-5-21-123-456-789-1001"
+    fixture_sids = {"TEST\\CodexSandboxOffline": acl_user, "SYSTEM": runner.SDDL_SYSTEM,
+                    "Administrators": runner.SDDL_ADMINS, "Foreign": "S-1-5-32-545"}
+    fixture_acl = f"{BASE} TEST\\CodexSandboxOffline:(OI)(CI)(F)\n SYSTEM:(OI)(CI)(F)\n Administrators:(OI)(CI)(F)\n"
+    def fixture_private(output):
+        return verify_icacls_private(output, BASE, acl_user, fixture_sids.__getitem__)
+
+    check("SID cross-check accepts the token user regardless of the sandbox account name or USERNAME",
+          fixture_private(fixture_acl))
+    check("SID cross-check rejects foreign, missing, duplicate, inherited, unresolved and weakened ACEs",
+          not any(fixture_private(invalid) for invalid in (
+              fixture_acl.replace("Administrators:", "Foreign:"),
+              fixture_acl.split(" Administrators:")[0],
+              fixture_acl + " SYSTEM:(OI)(CI)(F)\n",
+              fixture_acl.replace("SYSTEM:(OI)", "SYSTEM:(I)(OI)"),
+              fixture_acl.replace("Administrators:", "Unresolved:"),
+              fixture_acl.replace("SYSTEM:(OI)(CI)(F)", "SYSTEM:(OI)(CI)(R)"),
+          )))
 
     # -----------------------------------------------------------------------
     # nested B: environment contract + JSON secrecy (9, 13)
@@ -1173,6 +1242,41 @@ try:
           "anthropic_key" in runner.scan_bytes_for_secrets(b"x sk-ant-abcdefghijklmnopqrstuvwxyz y", []) and
           "url_userinfo_password" in runner.scan_bytes_for_secrets(b"postgresql://u:p4ssw0rd@127.0.0.1/db", []) and
           "parent_env_value" in runner.scan_bytes_for_secrets(b"leak: SUPERSECRETVALUE-XYZ", [b"SUPERSECRETVALUE-XYZ"]))
+
+    git_root = r"C:\synthetic\isolated-checkout"
+    git_value = git_root.encode("ascii")
+    git_env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": git_root}
+    benign_logs = (b'  File "' + git_value + b'\\ui\\example.py", line 2, in test\r\n'
+                   b"PASS staged synthetic path (" + git_value + b"\\data\\example.json)\r\n")
+    git_candidates = runner.collect_parent_secret_values(git_env)
+    git_exemptions = runner.safe_directory_log_values(git_env, git_root)
+    check("the configured checkout path remains denied to children even when its log context is recognized",
+          git_exemptions == {git_value} and git_value in git_candidates
+          and runner.is_denylisted_name("GIT_CONFIG_VALUE_0"))
+    check("only canonical checkout child paths in observed evidence formats avoid the false positive",
+          runner.scan_bytes_for_secrets(benign_logs, git_candidates, repo_path_values=git_exemptions) == [])
+    check("unexplained occurrences remain flagged even beside valid logged paths",
+          all("parent_env_value" in runner.scan_bytes_for_secrets(benign_logs + extra, git_candidates,
+                                                                 repo_path_values=git_exemptions)
+              for extra in (git_value, b"token=" + git_value + b"\\child",
+                            b"PASS escaping path (" + git_value + b"\\..\\child)\n",
+                            b"PASS the root (" + git_value + b")\n")))
+    check("independent password, token and API-key patterns still trigger beside a benign path",
+          set(runner.scan_bytes_for_secrets(benign_logs + b"password=fixturepassword123\n"
+                                            b"Bearer ABCDEFGHIJKLMNOPQRSTUVWXYZ\n"
+                                            b"sk-ant-abcdefghijklmnopqrstuvwxyz\n", git_candidates,
+                                            repo_path_values=git_exemptions)) ==
+          {"password_assignment", "bearer_token", "anthropic_key"})
+    check("a path shared by another denied environment value never gains an exception",
+          runner.safe_directory_log_values(dict(git_env, EXAMPLE_API_KEY=git_root), git_root) == set())
+    check("malformed or unrelated Git settings and unknown checkout paths do not gain an exception",
+          all(not runner.safe_directory_log_values(parent, root) for parent, root in (
+              (dict(git_env, GIT_CONFIG_COUNT="0"), git_root),
+              (dict(git_env, GIT_CONFIG_COUNT="not-a-count"), git_root),
+              (dict(git_env, GIT_CONFIG_KEY_0="core.worktree"), git_root),
+              (dict(git_env, GIT_CONFIG_VALUE_0=git_root + r"\..\isolated-checkout"), git_root),
+              (git_env, git_root + r"\nested"),
+          )))
 
     # -----------------------------------------------------------------------
     # 24. B1: Windows .env name folding -- pure classification + real guard child
