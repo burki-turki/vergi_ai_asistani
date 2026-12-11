@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if topic %}{{ topic.query }}{% else %}Mevzuat arama{% endif %} · Vergi AI</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172f2d;
+      --muted: #48615e;
+      --accent: #0a6157;
+      --line: #d8e3df;
+      --canvas: #f4f7f5;
+      --white: #fff;
+      font-family: system-ui, "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: var(--canvas);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; line-height: 1.55; }
+    a { color: var(--accent); text-underline-offset: 0.24em; }
+    a:hover { color: #073f38; }
+    a:focus-visible, button:focus-visible, input:focus-visible {
+      outline: 3px solid #208b7f;
+      outline-offset: 3px;
+    }
+    .shell { width: min(1100px, calc(100% - 64px)); margin-inline: auto; }
+    .topbar { background: var(--white); border-bottom: 1px solid var(--line); }
+    .topbar .shell { display: flex; align-items: center; min-height: 66px; gap: 15px; }
+    .brand { color: var(--ink); font-size: 1.15rem; font-weight: 750; text-decoration: none; }
+    .pilot { padding-left: 15px; border-left: 1px solid var(--line); color: var(--muted); font-size: .86rem; }
+    .search-panel { background: #e7f1ed; border-bottom: 1px solid #d4e2dd; padding-block: 42px 35px; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(2.15rem, 4vw, 3.45rem); line-height: 1.08; letter-spacing: -.047em; font-weight: 750; }
+    .search-form { display: flex; align-items: end; gap: 10px; max-width: 760px; margin-top: 25px; }
+    .field { flex: 1; min-width: 0; }
+    label { display: block; margin-bottom: 6px; font-size: .91rem; font-weight: 650; }
+    input, button { min-height: 49px; font: inherit; border-radius: 8px; }
+    input { width: 100%; padding-inline: 14px; border: 1px solid #a9bfb8; background: var(--white); color: var(--ink); }
+    input::placeholder { color: #57716d; }
+    button { border: 1px solid var(--accent); padding-inline: 26px; background: var(--accent); color: var(--white); font-weight: 700; cursor: pointer; }
+    button:hover { background: #084c44; }
+    .examples { display: flex; gap: 7px; flex-wrap: wrap; margin: 12px 0 0; padding: 0; list-style: none; }
+    .examples a { display: inline-block; padding: 4px 10px; border: 1px solid #b8cec6; border-radius: 6px; text-decoration: none; font-size: .85rem; }
+    .examples a:hover { background: var(--white); text-decoration: underline; }
+    .layout { display: grid; grid-template-columns: minmax(0, 2.15fr) minmax(255px, .95fr); gap: 28px; padding-block: 30px 48px; align-items: start; }
+    .results h2, .sources h2 { font-size: 1.19rem; letter-spacing: -.02em; }
+    .result-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 14px; margin-bottom: 11px; }
+    .count { color: var(--muted); font-size: .88rem; }
+    .results-list, .sources-list { padding: 0; margin: 0; list-style: none; }
+    .result, .sources, .notice { background: var(--white); border: 1px solid var(--line); border-radius: 10px; }
+    .result { padding: 18px 19px; margin-bottom: 11px; }
+    .result h3 { font-size: 1.04rem; overflow-wrap: anywhere; }
+    .document-number { font-variant-numeric: tabular-nums; color: var(--accent); white-space: nowrap; }
+    .excerpt { font-size: .94rem; color: var(--muted); margin-top: 8px; overflow-wrap: anywhere; }
+    .result-links { display: flex; flex-wrap: wrap; gap: 7px 18px; margin-top: 12px; font-size: .88rem; font-weight: 650; }
+    .sources { padding: 16px 17px; }
+    .sources-list { margin-top: 8px; }
+    .sources-list li { padding-block: 10px; border-top: 1px solid #e7eeeb; }
+    .sources-list a { display: flex; align-items: baseline; gap: 9px; text-decoration: none; font-size: .91rem; }
+    .sources-list a:hover { text-decoration: underline; }
+    .sources-list .document-number { min-width: 2.5rem; font-size: .82rem; font-weight: 720; }
+    .sources-list .annex { margin-top: 5px; margin-left: 3.05rem; font-size: .84rem; text-decoration: underline; }
+    .notice { padding: 16px 18px; color: var(--muted); }
+    .notice[role="alert"] { color: #8a2920; border-color: #e3bab2; }
+    .article-shell { max-width: 880px; }
+    .article-hero { padding-block: 23px 24px; }
+    .back-link { display: inline-block; margin-bottom: 15px; font-size: .88rem; font-weight: 650; }
+    .article-kicker { color: var(--muted); font-size: .96rem; margin-bottom: 6px; }
+    .article-title { font-size: clamp(2rem, 4vw, 2.9rem); }
+    .article-subtitle { color: var(--muted); font-size: 1.07rem; margin-top: 7px; }
+    .article-main { padding-block: 19px 42px; }
+    .article-nav { display: flex; flex-wrap: wrap; gap: 5px 7px; margin-bottom: 19px; }
+    .article-nav a { display: inline-flex; padding: 8px 11px; font-size: .89rem; font-weight: 650; border-radius: 7px; text-decoration: none; }
+    .article-nav a:hover { text-decoration: underline; }
+    .article-nav a[aria-current="page"] { background: var(--accent); color: var(--white); }
+    .article-box { background: var(--white); border: 1px solid var(--line); border-radius: 10px; padding: clamp(17px, 3.5vw, 32px); }
+    .article-box h2 { font-size: 1.22rem; letter-spacing: -.02em; }
+    .article-heading { padding-left: 13px; border-left: 3px solid var(--accent); margin-bottom: 15px; }
+    .article-meta, .relation { color: var(--muted); font-size: .88rem; margin-top: 5px; overflow-wrap: anywhere; }
+    .law-text { line-height: 1.62; overflow-wrap: anywhere; }
+    .law-text p + p { margin-top: .72rem; }
+    .law-text p:first-child { margin-top: 12px; }
+    .relation-card { margin-top: 11px; border: 1px solid var(--line); border-radius: 8px; padding: 11px 13px; }
+    .relation-card summary { cursor: pointer; font-weight: 650; color: var(--accent); }
+    .relation-card summary:focus-visible { outline: 3px solid #208b7f; outline-offset: 3px; }
+    .relation-body { padding-top: 10px; }
+    .result-links .article-link { font-weight: 750; }
+    .extraction-notice { margin-top: 14px; padding: 11px 14px; border: 1px solid #e3c98f; border-radius: 8px; background: #fdf7e8; color: #5c4510; font-size: .89rem; overflow-wrap: anywhere; }
+    .extraction-notice p + p { margin-top: 6px; }
+    .draft-label { display: inline-block; margin-right: 6px; padding: 1px 7px; border: 1px solid #e3c98f; border-radius: 5px; background: #fdf1d6; color: #6b4a00; font-size: .78rem; font-weight: 700; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    @media (max-width: 740px) {
+      .shell { width: calc(100% - 34px); }
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+      .search-panel { padding-block: 31px 25px; }
+      .search-form { gap: 8px; margin-top: 19px; }
+      button { padding-inline: 17px; }
+    }
+  </style>
+</head>
+<body>
+  {% macro pdf_label(law, page=None) %}{% if page %}PDF sayfa {{ page }}{% else %}PDF{% endif %}{% if origins[law].is_copy %} (yerel kopya: {{ origins[law].host }}){% endif %}{% endmacro %}
+  {% macro source_notice(law, skipped_pages=()) %}
+  <div class="extraction-notice" role="note">
+    <p><strong>Otomatik çıkarılmış metin:</strong> Metin PDF’ten otomatik çıkarıldı ve eksik olabilir. Hukuki kullanımda PDF sayfasıyla karşılaştırın.</p>
+    {% if skipped_pages %}<p class="skipped-warning"><strong>Atlanan satırlar:</strong> PDF sayfa {{ skipped_pages | join(", ") }} içinde dipnot sanılan satırlar gösterilmedi. Bu satırlar madde metnine ait olabilir.</p>{% endif %}
+    <p><strong>Kaynak:</strong> {{ origins[law].basis }} Yerel PDF {{ origins[law].host }} sitesinden alındı{% if origins[law].is_copy %} (kopya){% endif %}. Yürürlük ve sürüm ayrıca kontrol edilmelidir.{% if package_id %} Paket kimliği: {{ package_id }}.{% endif %}</p>
+  </div>
+  {% endmacro %}
+  <header class="topbar">
+    <div class="shell">
+      <a class="brand" href="/">Vergi AI</a>
+      <span class="pilot">Büro pilotu</span>
+    </div>
+  </header>
+  <main>
+    {% if topic %}
+    <section class="search-panel article-hero" aria-labelledby="{{ topic.anchor }}">
+      <div class="shell article-shell">
+        <a class="back-link" href="/?q={{ topic.query | urlencode }}">← Arama sonuçlarına dön</a>
+        <p class="article-kicker">{{ topic.document_title }}</p>
+        <h1 class="article-title" id="{{ topic.anchor }}">Madde {{ topic.key }}</h1>
+        <p class="article-subtitle">{{ topic.subtitle }}</p>
+      </div>
+    </section>
+    <div class="shell article-shell article-main">
+      <nav class="article-nav" aria-label="Madde bölümleri">
+        {% for section, label in topic.tabs.items() %}
+        <a href="{{ topic.path }}{% if section != 'metin' %}?sekme={{ section }}{% endif %}"{% if section == article_section %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      {% if article_section == 'metin' %}
+      <article class="article-box" aria-labelledby="article-heading">
+        <div class="article-heading">
+          <h2 id="article-heading">{{ topic.tabs['metin'] }}</h2>
+          <p class="article-meta">{{ topic.primary.heading }}</p>
+        </div>
+        {{ source_notice(topic.law, topic.primary.skipped_pages) }}
+        <div class="law-text">{% for paragraph in topic.primary.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}</div>
+        <div class="result-links">
+          <a href="/pdf/{{ topic.law }}#page={{ topic.primary.page }}" target="_blank" rel="noopener">{{ pdf_label(topic.law, topic.primary.page) }}</a>
+          <a href="{{ topic.official_url }}" target="_blank" rel="noopener noreferrer">{{ topic.official_label }}</a>
+        </div>
+      </article>
+      {% elif article_section == 'maddeler' %}
+      <section class="article-box" aria-labelledby="related-heading">
+        <h2 id="related-heading">İlgili maddeler</h2>
+        {% for item in topic.related %}
+        <details class="relation-card">
+          <summary>{{ item.label }}</summary>
+          <div class="relation-body">
+            <p class="relation"><span class="draft-label">Taslak açıklama · avukat onaylı değil</span>{{ item.reason }}</p>
+            {{ source_notice(item.law, item.skipped_pages) }}
+            <div class="law-text">
+              <p><strong>{{ item.heading }}</strong></p>
+              {% for paragraph in item.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+            </div>
+            <div class="result-links">
+              {% if item.path %}<a href="{{ item.path }}" aria-label="{{ item.label }} ekranını aç">Madde ekranını aç</a>{% endif %}
+              <a href="/pdf/{{ item.law }}#page={{ item.page }}" target="_blank" rel="noopener">{{ pdf_label(item.law, item.page) }}</a>
+            </div>
+          </div>
+        </details>
+        {% else %}
+        <p class="article-meta">Bu kaynak paketinde doğrulanabilen madde bağlantısı bulunamadı.</p>
+        {% endfor %}
+      </section>
+      {% else %}
+      <section class="article-box" aria-labelledby="teblig-heading">
+        <h2 id="teblig-heading">İlgili tebliğler</h2>
+        <details class="relation-card" open>
+          <summary>596 sayılı Vergi Usul Kanunu Genel Tebliği</summary>
+          <div class="relation-body">
+            <p class="relation"><span class="draft-label">Taslak açıklama · avukat onaylı değil</span>2. madde, VUK 107/A’nın altıncı fıkrasını ve mükerrer 257. maddenin dördüncü fıkrasını dayanak gösterir.</p>
+            {{ source_notice("596") }}
+            <div class="result-links">
+              {% if teblig_article_path %}<a href="{{ teblig_article_path }}">9. maddeye git</a>{% endif %}
+              <a href="/pdf/596#page=1" target="_blank" rel="noopener">Tebliğ {{ pdf_label("596") }}</a>
+              <a href="/pdf/596-ekler" target="_blank" rel="noopener">Taranmış ekler</a>
+              <a href="{{ teblig_source }}" target="_blank" rel="noopener noreferrer">Resmî Gazete (resmî yayın)</a>
+            </div>
+            <div class="law-text">{% for paragraph in topic.teblig %}<p>{{ paragraph }}</p>{% endfor %}</div>
+          </div>
+        </details>
+      </section>
+      {% endif %}
+    </div>
+    {% else %}
+    <section class="search-panel" aria-labelledby="page-title">
+      <div class="shell">
+        <h1 id="page-title">Mevzuat arama</h1>
+        <form class="search-form" action="/" method="get" role="search">
+          <div class="field">
+            <label for="query">Madde numarası veya kelime</label>
+            <input id="query" name="q" type="search" value="{{ query }}" placeholder="Örn. VUK 107/A" maxlength="300" required autocomplete="off">
+          </div>
+          <button type="submit">Ara</button>
+        </form>
+        <ul class="examples" aria-label="Örnek sorgular">
+          {% for example in examples %}<li><a href="/?q={{ example | urlencode }}">{{ example }}</a></li>{% endfor %}
+        </ul>
+      </div>
+    </section>
+    <div class="shell layout">
+      <section class="results" aria-labelledby="results-title">
+        <div class="result-heading">
+          <h2 id="results-title">Arama sonuçları</h2>
+          {% if query and not error %}
+          <p class="count">{% if hits|length == result_limit %}İlk {{ result_limit }} sayfa{% else %}{{ hits|length }} sonuç{% endif %}</p>
+          {% endif %}
+        </div>
+        {% if error %}
+        <p class="notice" role="alert">{{ error }}</p>
+        {% elif not query %}
+        <p class="notice">Bir sorgu yazın veya örnek aramalardan birini seçin.</p>
+        {% elif not hits %}
+        <p class="notice">Bu sorguya uyan sayfa bulunamadı. Yazımı kontrol edin veya başka bir terim deneyin.</p>
+        {% else %}
+        <ol class="results-list">
+          {% for hit in hits %}
+          <li class="result">
+            <h3><span class="document-number">{{ hit.law_number }} ·</span> {{ hit.title }}</h3>
+            <p class="excerpt">{{ hit.excerpt }}{% if hit.excerpt|length == 460 %}…{% endif %}</p>
+            {% if hit.skipped_pages %}<div class="extraction-notice" role="note"><p class="skipped-warning"><strong>Alıntı eksik olabilir:</strong> PDF sayfa {{ hit.skipped_pages | join(", ") }} içinde dipnot sanılan satırlar atlandı. Bu satırlar madde metnine ait olabilir; madde ekranını ve PDF sayfasını kontrol edin.</p></div>{% endif %}
+            <div class="result-links">
+              {% if hit.article_path %}
+              <a class="article-link" href="{{ hit.article_path }}">Maddeye git</a>
+              {% elif hit.article_options %}
+              {% for option in hit.article_options %}<a class="article-link" href="{{ option.path }}">Madde {{ option.key }}</a>{% endfor %}
+              {% endif %}
+              <a href="/pdf/{{ hit.law_number }}#page={{ hit.pdf_page }}" target="_blank" rel="noopener">{{ pdf_label(hit.law_number, hit.pdf_page) }}<span class="sr-only"> (yeni sekme)</span></a>
+              <a href="{{ sources[hit.law_number] }}" target="_blank" rel="noopener noreferrer">Resmî kaynak<span class="sr-only"> (yeni sekme)</span></a>
+            </div>
+          </li>
+          {% endfor %}
+        </ol>
+        {% endif %}
+      </section>
+      <aside class="sources" aria-labelledby="sources-title">
+        <h2 id="sources-title">Mevzuat belgeleri</h2>
+        <ul class="sources-list">
+          {% for doc in documents %}
+          <li>
+            <a href="/pdf/{{ doc.no }}" target="_blank" rel="noopener"><span class="document-number">{{ doc.no }}</span><span>{{ doc.title }}{% if origins[doc.no].is_copy %} (yerel kopya: {{ origins[doc.no].host }}){% endif %}<span class="sr-only"> (PDF, yeni sekme)</span></span></a>
+            {% if doc.no == '596' %}<a class="annex" href="/pdf/596-ekler" target="_blank" rel="noopener">Taranmış ekler (PDF)<span class="sr-only"> (yeni sekme)</span></a>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </aside>
+    </div>
+    {% endif %}
+  </main>
+</body>
+</html>
