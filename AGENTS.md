@@ -1220,6 +1220,23 @@ Agent kendi kararıyla sıralamayı değiştiremez.
   olduğu İDDİA EDİLMEZ**. Ayrıntılar:
   [`pilot-readiness-step-9-synthetic-concierge-dry-run.md`](docs/roadmap/checkpoints/pilot-readiness-step-9-synthetic-concierge-dry-run.md).
 
+- **Codex Dönemi Kayıt Turu — RECORD ONLY, LOCK DEĞİL.** Yalnız belge
+  güncellemesidir; hiçbir Row/Step LOCK edilmedi, §4 sırası ve Adım 10
+  `ACTIVE / NEXT` DEĞİŞMEDİ. Kayıt altına alınanlar: (1) `Codex-dev`
+  `7327664` ve öncesindeki yerel mevzuat arşiv/arama/önizleme commit'leri
+  (`0766bd4`, `7bb27e1`, `7327664`) bağımsız inceleme zinciriyle
+  (`READY_FOR_COMMIT=YES`, 0C/0H/0M/3 Observation); gerçek mevzuat PDF'siyle
+  davranış **DOĞRULANAMADI**, açıklama metinleri **avukat onaylı DEĞİL**;
+  (2) `0337922`'nin kilitli Adım 3 çalıştırıcısına ve ilgili testlere
+  dokunması için **"ön onay doğrulanamadı"** başlıklı geriye dönük §9
+  değerlendirmesi (üretim kodu değişmedi; resmî kapı sonucu repoda kayıtlı
+  değil); (3) **A14**'ün eski büro kurulumu için kapatılması; (4) kullanıcı
+  kararları: ilk müşteri yalnız yerel concierge, `product/deadline-rules-wave2`
+  ve `product/penalty-basis-review` ayrı kalır, avukat onayı 1. paketle
+  (VUK 107/A + 596 m. 9) başlar. Bunların hiçbiri `LEGAL_APPROVED` veya
+  gerçek-veri yetkisi DEĞİLDİR. Ayrıntılar:
+  [`codex-era-record-closure-and-local-legislation-preview.md`](docs/roadmap/checkpoints/codex-era-record-closure-and-local-legislation-preview.md).
+
 ### Tarihsel Checkpoint Arşivi
 
 Tamamlanmış Row / Phase / Step / Slice checkpoint gövdeleri, tarihsel
