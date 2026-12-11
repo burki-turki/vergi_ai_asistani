@@ -1237,6 +1237,32 @@ Agent kendi kararıyla sıralamayı değiştiremez.
   gerçek-veri yetkisi DEĞİLDİR. Ayrıntılar:
   [`codex-era-record-closure-and-local-legislation-preview.md`](docs/roadmap/checkpoints/codex-era-record-closure-and-local-legislation-preview.md).
 
+- **Kol A Wave 2 Birleştirme Kaydı — RECORD ONLY, LOCK DEĞİL.**
+  `product/deadline-rules-wave2` (4 commit: `b674977`, `b796194`, `f14bb87`,
+  `37acf28`) geliştirme hattına gerçek birleştirme commit'iyle alındı: `f54e35d`
+  (ebeveynler `6e36924` + `37acf28`, ağaç `c77f259e…`); iki tarafın değiştirdiği
+  yollar kesişmez (10 ↔ 29). **Hiçbir kural AÇILMADI:** ödeme emri (taslak olarak
+  vardı, güncellendi), haciz / e-haciz ve gıyapta ihtiyati haciz (ikisi yeni)
+  kuralları `draft` ve `calculation_enabled=false` durumundadır, seçilemez; iki 6183
+  hüküm kaydı `unverified`. Açık tek kural
+  (`iyuk_tax_court_general_lawsuit_filing`) aynı nesnedir; LOCKED Row 8
+  `src/deadline_calculator.py` değişikliğinin yeni yolu yalnız
+  `mali_tatil_receivable_basis` taşıyan kurallarda çalışır (§9 kaydı ve ölçümler
+  arşivde). Resmî kapılar `f54e35d` üzerinde: `production-parity` **113/113 PASS,
+  11077 passed, 0 failed**; `rag-dependency` **3/3 RAG_GATE_PASS, 216 passed, 0
+  failed**. Ayrı oturumda bağımsız kontrol (Sonnet 5.5): `MERGE_COMMIT_VERIFIED=YES`,
+  `READY_FOR_COMMIT=YES`, 0C/0H/0M/3L/6O; kontrol oturumunun danışman aracı Fable
+  5.2 ile çalıştı (sınır arşivde). Kullanıcının 2026-12-12 birleştirme onayı, Row 8
+  değişikliğinin geliştirme hattına girmesinin §8 onayıdır; **`LEGAL_APPROVED`
+  DEĞİLDİR** — kural açılışı için altı avukat sorusu, hüküm doğrulaması, giriş yolu
+  kararı ve B2a–B5 dilimleri AÇIKTIR. Bu kayıt, bir önceki maddedeki
+  "`product/deadline-rules-wave2` … ayrı kalır" ifadesini bu dal bakımından SUPERSEDE
+  eder (o metin değiştirilmedi); `product/penalty-basis-review` ayrı kalır. Bu kayıt
+  birleştirme dalında yazılmıştır; `Codex-dev`'e alınması ve push kullanıcının ayrı
+  onayıyla yapılır. §4 sırası ve Adım 10 `ACTIVE / NEXT` DEĞİŞMEDİ; Dilim 1
+  onay/inceleme belgeleri **DOĞRULANAMADI**. Ayrıntılar:
+  [`kol-a-deadline-rules-wave2-merge.md`](docs/roadmap/checkpoints/kol-a-deadline-rules-wave2-merge.md).
+
 ### Tarihsel Checkpoint Arşivi
 
 Tamamlanmış Row / Phase / Step / Slice checkpoint gövdeleri, tarihsel
