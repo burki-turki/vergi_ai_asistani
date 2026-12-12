@@ -1263,6 +1263,25 @@ Agent kendi kararıyla sıralamayı değiştiremez.
   onay/inceleme belgeleri **DOĞRULANAMADI**. Ayrıntılar:
   [`kol-a-deadline-rules-wave2-merge.md`](docs/roadmap/checkpoints/kol-a-deadline-rules-wave2-merge.md).
 
+- **Ceza Dayanağı Karşılaştırma Aracı Birleştirme Kaydı — RECORD ONLY, LOCK DEĞİL.**
+  `product/penalty-basis-review` (2 commit: `4d7c856` araç; `077730a` yalnız test,
+  ZL1/ZL2 boşlukları) geliştirme hattına gerçek birleştirme commit'iyle alındı:
+  `2118692` (ebeveynler `b098d03` + `077730a`, ağaç `50b0aaff…`); 12 yeni yol, mevcut
+  hiçbir yol değişmedi, çakışma 0. Araç (`src/penalty_basis_review.py`, yalnız
+  standart kütüphane) **bağımsız bir demodur, hiçbir ürün akışına BAĞLANMADI**; hukuki
+  sonuç, öneri veya süre üretmez. LOCKED dosyaya dokunulmadı (§9 kaydı gerekmez).
+  Resmî kapılar `2118692` üzerinde: `production-parity` **114/114 PASS, 13837 passed, 0 failed**; `rag-dependency`
+  **3/3 RAG_GATE_PASS, 216 passed, 0 failed**. ZL3 güvenli yönde kabul edilen sınırdır; `.gitattributes` satır sonu
+  açığı (Düşük) ayrı karardır. Bu kayıt, kullanıcının 2026-12-12 K-1 = A kararıyla
+  Codex dönemi kaydındaki "Ayrı demo olarak kalır" ifadesini ve yukarıdaki "Codex
+  Dönemi Kayıt Turu" ile "Kol A Wave 2 Birleştirme Kaydı" maddelerindeki
+  "`product/penalty-basis-review` ayrı kalır" ifadelerini SUPERSEDE eder (o metinler
+  değiştirilmedi). Gerçek dosyada kullanım kapsamı, dosya avukatı örnek raporu
+  gördükten sonra ayrıca belirlenir; **`LEGAL_APPROVED` DEĞİLDİR**. Bu kayıt
+  birleştirme dalında yazılmıştır; `Codex-dev`'e alınması ve push kullanıcının ayrı
+  onayıyla yapılır. §4 sırası ve Adım 10 `ACTIVE / NEXT` DEĞİŞMEDİ. Ayrıntılar:
+  [`penalty-basis-review-merge.md`](docs/roadmap/checkpoints/penalty-basis-review-merge.md).
+
 ### Tarihsel Checkpoint Arşivi
 
 Tamamlanmış Row / Phase / Step / Slice checkpoint gövdeleri, tarihsel
