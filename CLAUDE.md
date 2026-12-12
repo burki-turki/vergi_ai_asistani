@@ -1464,6 +1464,77 @@ Row 9 yerine geçirilmez; production/pilot öncesi kapatılmalıdır.
   B-04 → B-05, ardından B-07; (4) ticari öncesi B-13, B-11, B-17, B-19;
   (5) ürün kararına bağlı B-15, B-12, B-16, B-18, B-20.
 
+- **Kriptografik Çeviklik Backlog'u (öneri — 2026-12-06; roadmap sırasını
+  DEĞİŞTİRMEZ).** Aşağıdaki KC-01…KC-06 maddeleri, 2026-12-05 tarihli
+  salt-okunur kriptografi incelemesinin ve kullanıcının 2026-12-06 tarihli
+  kararlarının kaydıdır. Dayanak belgeler repo DIŞINDA saklanır ve
+  BİRLİKTE okunur: `CRYPTO_AGILITY_ARCHITECTURE_REVIEW.md` (SHA-256
+  `0b35dd24ad2c866522ed8b4b3bd2760880b64a5e6187ee3be5e4966f28821f36`),
+  onun bağımsız incelemesi `INCELEME_RAPORU.md` (SHA-256
+  `34cd103beed9bd69be6a00eb6f9fbbdc9ff9239e0208319e4939b01689fe056d`;
+  0 Critical / 0 High / 0 Medium; inceleme ayrı bir oturumda Sonnet 5.5
+  ile yürütülmüştür, ancak inceleyici iki yanıtında, raporu yazan
+  modelle (Fable 5.2) aynı model olan danışmana (advisor) başvurmuştur
+  — inceleme "tamamen Sonnet" olarak KAYDEDİLMEZ) ve
+  `DUZELTME_NOTU_v1.md` (SHA-256
+  `f18d36c5db0607dc18a6353f743f30bb37dfc60c33ae3b42e26952341648a648`);
+  rapor, düzeltme notu olmadan tek başına referans alınmaz. Hiçbiri bir
+  roadmap Row'u DEĞİLDİR, hiçbiri bu kayıtla YETKİLENDİRİLMEZ; her biri
+  uygulamadan ÖNCE kendi exact dosya allowlist'i, kapsamı ve ayrı
+  kullanıcı onayını gerektirir. LOCKED bir row'a dokunan madde §9 raporu
+  olmadan başlatılamaz. §6 giriş cümlesindeki "production/pilot öncesi
+  kapatılmalıdır" ifadesi KC-01…KC-06'ya UYGULANMAZ; bunlar mevcut pilot
+  için ön koşul DEĞİLDİR. İnceleme mevcut pilot kodunda acil bir
+  kriptografi açığı raporlamamıştır; mevcut algoritmalar (AES-256-GCM,
+  HKDF-SHA256, HMAC-SHA256, SHA-256) mevcut pilotta değiştirilmez.
+  - **KC-01 — Temel katman** (Pilot Readiness Adım 10 SONRASI): amaç
+    başına izinli algoritma listesi taşıyan, git-governed, salt-veri bir
+    kripto politikası + doğrulayıcı; şifreli kayıtlar için sürümlü zarf
+    biçimi (`alg`, `key_id` ve biçim sürümü AAD'ye bağlı); anahtar
+    belgesi sürüm 2 (anahtar yaşı ve durumu); politikada olmayan bir
+    algoritma koda girdiğinde kırılan envanter testi; hash'li bağımlılık
+    kurulumu ve düzenli güncelleme prosedürü. LOCKED Row 19B / Row 19D
+    dosyalarına dokunur (§9 raporu ZORUNLU). Yeni kütüphane gerektirmez;
+    kuantum sonrası kriptografi (PQC) bu maddeye DAHİL DEĞİLDİR.
+  - **KC-02 — Web platformu entegrasyonu** (Adım 11/12 ile birlikte):
+    belge verisi için zarf şifreleme (belge başına veri anahtarı, büro
+    başına üst anahtar; sarma SİMETRİK olmalı, RSA ile sarmadan
+    kaçınılmalı); anahtar hizmeti sağlayıcısı; girişte TLS 1.3 + hibrit
+    anahtar değişimi; veritabanı bağlantısında sertifika doğrulamalı TLS;
+    ayrı anahtarla şifreli yedek; rotasyon ve migrasyonun mevcut mutation
+    coordinator/journal üzerinden yapılması. Mevcut `KeyProvider`
+    arayüzü yalnız ham anahtar baytı verir; anahtarı dışarı vermeyen bir
+    anahtar hizmeti veya HSM için arayüze ayrıca bir sarma/açma biçimi
+    eklenmelidir — bu, LOCKED Row 19D arayüzünü genişletir (§9 raporu
+    ZORUNLU). Bağımlılık: KC-01, B-17.
+  - **KC-03 — E-imza doğrulaması ve uzun vadeli kanıt değeri**
+    (`EXTERNAL LEGAL VERIFICATION REQUIRED`): avukat onaylarının imza
+    geçerliliği kodla DOĞRULANMAZ; kodda belgeler SHA-256 pini ile
+    bağlanır, imza geçerliliği ise kılavuzdaki elle kontrol kapısıyla
+    (`UDF_SIGNATURE_VALID`; kayıt yoksa DUR) aranır. Açık konu, bu
+    kontrolün kodla desteklenmesi ve e-imzanın uzun vadeli kanıt
+    değeridir. Karar maddesidir; şimdi iş yapılmaz. Yeni avukat formu bu
+    kayıtla YETKİLENDİRİLMEZ.
+  - **KC-04 — Türkiye içinde veri işleme ve anahtar konumu**
+    (`EXTERNAL LEGAL VERIFICATION REQUIRED`): barındırma kararından
+    (Adım 12) ÖNCE hukuki görüşle değerlendirilir. Kodla kapanmaz.
+  - **KC-05 — Kurumsal ölçek** (Row 21 sonrası): yönetilen HSM veya
+    eşdeğeri, büronun kendi anahtarını iptal edebilmesi, bağımsız
+    güvenlik denetimi, uygulama katmanında PQC (yalnız açık anahtarlı bir
+    kullanım doğarsa ve yalnız standartlaşmış, bakımı süren
+    kütüphanelerle), algoritma değişikliği tatbikatı.
+  - **KC-06 — Kapsayıcı parola ve ayar kuralının depodaki kılavuza
+    yazılması:** bir sonraki kılavuz revizyonunda; kullanılan türetme
+    ayarının teknik kayda yazılması dahil. Kapı gevşetmez, ek kayıt
+    ister.
+
+  **Gerçek veri öncesi iki ön koşul (kullanıcı kararı, 2026-12-06):**
+  sistem diskinin şifrelenmesi ile hazırda bekletme/sayfa dosyası
+  önlemleri ve VeraCrypt'in güncel sürüme yükseltilmesi, gerçek veri
+  geliştirme bilgisayarına gelmeden ÖNCE tamamlanır; yükseltme, sistem
+  şifrelemesi açılmadan ÖNCE yapılır. Bu cümle bir uygulama izni
+  DEĞİLDİR; her adım kendi ayrı "Evet"ini gerektirir (§14.9).
+
 Bu maddeler Row 9'u bloke etmiyorsa **şimdi düzeltilmez**.
 
 ## 7. Development Agent Çalışma Şekli
