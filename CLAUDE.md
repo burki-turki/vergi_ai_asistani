@@ -1282,6 +1282,26 @@ Agent kendi kararıyla sıralamayı değiştiremez.
   onayıyla yapılır. §4 sırası ve Adım 10 `ACTIVE / NEXT` DEĞİŞMEDİ. Ayrıntılar:
   [`penalty-basis-review-merge.md`](docs/roadmap/checkpoints/penalty-basis-review-merge.md).
 
+- **`.gitattributes` `*.py` / `*.txt` LF Kuralı Kaydı — RECORD ONLY, LOCK DEĞİL.**
+  `276f220` (ebeveyn `092137a`) `.gitattributes`'a yalnız iki satır ekler: `*.py text
+  eol=lf` ve `*.txt text eol=lf`; mevcut üç satır değişmedi, kod/test/veri değişmedi.
+  Varsayılan Windows ayarıyla (`core.autocrlf=true`) açılan yeni bir kopyada kural
+  yokken ceza dayanağı testi **2751 geçti / 9 düştü**; commit'lenmiş baytların yeni
+  kopyasında **2760 / 0**. Resmî kapılar `276f220` üzerinde: `production-parity`
+  **114/114 PASS, 13837 passed, 0 failed**; `rag-dependency` **3/3 RAG_GATE_PASS, 216
+  passed, 0 failed**. Bağımsız kontrol (Sonnet 5.5, danışman çağrısı 0):
+  `READY_FOR_COMMIT=YES`, 0C/0H/0M/1L/4O. `Codex-dev` kullanıcının ayrı onayıyla
+  `276f220`'ye ileri sarılıp gönderildi. Bu kayıt, yukarıdaki "Ceza Dayanağı
+  Karşılaştırma Aracı Birleştirme Kaydı" maddesindeki "`.gitattributes` satır sonu
+  açığı (Düşük) ayrı karardır" ifadesini ve arşivdeki benzer ifadeleri **yalnız
+  `*.py` ve `*.txt` bakımından** SUPERSEDE eder (o metinler değiştirilmedi). Açık
+  kalanlar: `requirements.txt` için Düşük bulgu; `.md`, `.html`, `.sql`, `.css` yeni
+  Windows kopyasında hâlâ CRLF (`.gitattributes`'ın kendisi için çıkarım, ölçülmedi).
+  Tur başlamadan önce
+  ayrı bir §9 raporu sunulmadı; geriye dönük not kayıttadır. §4 sırası ve Adım 10
+  `ACTIVE / NEXT` DEĞİŞMEDİ. Ayrıntılar:
+  [`gitattributes-py-txt-lf-rule.md`](docs/roadmap/checkpoints/gitattributes-py-txt-lf-rule.md).
+
 ### Tarihsel Checkpoint Arşivi
 
 Tamamlanmış Row / Phase / Step / Slice checkpoint gövdeleri (original
