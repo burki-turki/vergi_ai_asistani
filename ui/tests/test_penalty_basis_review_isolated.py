@@ -1420,6 +1420,79 @@ for role in ("officer_observation", "complainant_allegation", "officer_relay", "
     d = h_input("h_yl3", [extra], [h_sale("A")])
     expect_refusal(f"YL3 {role} statement in the notice document", d, "NOTICE_DOCUMENT_ROLE_INVALID")
 
+# ============================================================
+# I. Re-review 2 test gaps ZL1 + ZL2 (tests only; synthetic inputs,
+# tempdir only). Each example pins one behaviour a re-review 2 mutation
+# (N01, N04, N11, N13, N15, N18, N22) changed without a failing check.
+# ============================================================
+
+# --- ZL1 (N01): R-1 needs BOTH values bound to complaint/relay statements ---
+# One sale, complaint linked; the date comes from the complaint, the amount
+# from another role linked to the same sale -> R-5, never R-1.
+for other_role, other_id, other_doc, other_text in (
+        ("administrative_act", "act2", "ihb", H_ACT2),
+        ("taxpayer_statement", "tx", "tut", H_TAXSALE)):
+    d = h_input(f"h_zl1_mixed_{other_id}",
+                [stmt("cs", "sik", H_CSALE, "complainant_allegation", sale_ref="S"),
+                 stmt(other_id, other_doc, other_text, other_role, sale_ref="S")],
+                [h_sale("S", ("02.01.2031", "cs"), ("500,00 TL", other_id))])
+    t = h_render(f"H-ZL1 date from complaint, amount from {other_role}", d)
+    expect_sentence(f"H-ZL1 date from complaint, amount from {other_role}", t, "no_officer_finding")
+# Mirror direction: the date comes from the other role, the amount from
+# the complaint -> R-5 as well (both values are checked, not one).
+for other_role, other_id, other_doc, other_text in (
+        ("administrative_act", "act2", "ihb", H_ACT2),
+        ("taxpayer_statement", "tx", "tut", H_TAXSALE)):
+    d = h_input(f"h_zl1_mirror_{other_id}",
+                [stmt("cs", "sik", H_CSALE, "complainant_allegation", sale_ref="S"),
+                 stmt(other_id, other_doc, other_text, other_role, sale_ref="S")],
+                [h_sale("S", ("09.01.2031", other_id), ("90,00 TL", "cs"))])
+    t = h_render(f"H-ZL1 mirror: date from {other_role}, amount from complaint", d)
+    expect_sentence(f"H-ZL1 mirror: date from {other_role}, amount from complaint", t, "no_officer_finding")
+
+# --- ZL1 (N04): R-1 needs exactly ONE sale record ---
+# Two sales; the one that would satisfy R-1 on its own is listed SECOND.
+d = h_input("h_zl1_second", [stmt("cv", "sik", H_CVAGUE, "complainant_allegation", sale_ref="S1"),
+                             stmt("cs", "sik", H_CSALE, "complainant_allegation", sale_ref="S2")],
+            [h_sale("S1"), h_sale("S2", ("02.01.2031", "cs"), ("90,00 TL", "cs"))])
+t = h_render("H-ZL1 two sales, R-1-shaped sale listed second", d)
+expect_sentence("H-ZL1 two sales, R-1-shaped sale listed second", t, "no_officer_finding")
+
+# --- ZL2 (N11, N13): YL1 neighbour rule, both directions ---
+check("H-ZL2 helper: '.' before the value with a letter beyond is a boundary",
+      pbr._occurs_delimited("5", "a.5") is True)
+check("H-ZL2 helper: '.' after the value with a digit right beyond at the end is not a boundary",
+      pbr._occurs_delimited("1", "1.5") is False)
+
+# --- ZL2 (N15): YL3 also covers notice-document statements without sale_ref ---
+for role in ("complainant_allegation", "officer_relay", "taxpayer_statement"):
+    d = h_input("h_zl2_yl3", [stmt("x-ihb", "ihb", H_ACT2, role)])
+    expect_refusal(f"ZL2 YL3 {role} statement without sale_ref in the notice document", d,
+                   "NOTICE_DOCUMENT_ROLE_INVALID")
+
+# --- ZL2 (N18): _is_within folds letter case ---
+check("H-ZL2 _is_within: same path in different letter case is within",
+      _within_or_refused("c:\\A\\b", "C:\\a") is True, str(_within_or_refused("c:\\A\\b", "C:\\a")))
+
+# --- ZL2 (N22): observation card shows a notice-bound value on the notice row ---
+d = h_input("h_zl2_obs", [stmt("obs", "tes", H_OBS, "officer_observation", sale_ref="A"),
+                          stmt("act2", "ihb", H_ACT2, "administrative_act", sale_ref="A")],
+            [h_sale("A", ("09.01.2031", "act2"), ("120,00 TL", "obs"))])
+t = h_render("H-ZL2 observation card with notice-bound date", d)
+obs_cards = cards_of(section_text(t, 3), "card-observation")
+check("H-ZL2 one observation card", len(obs_cards) == 1, str(len(obs_cards)))
+if obs_cards:
+    card = obs_cards[0]
+    notice_date = value_line("date_label", "09.01.2031", "act2", "administrative_act")
+    check("H-ZL2 observation card header: notice date NOT shown, date marked not tagged",
+          not_tagged_line("date_label") in card_header(card) and "09.01.2031" not in card_header(card))
+    check("H-ZL2 observation card header: own amount with role",
+          value_line("amount_label", "120,00 TL", "obs", "officer_observation") in card_header(card))
+    act_rows = [b for b in stmt_blocks(card) if b["role"] == "administrative_act"]
+    check("H-ZL2 observation card: notice row shows the date with role label",
+          len(act_rows) == 1 and act_rows[0]["values"] is not None and notice_date in act_rows[0]["values"])
+    check("H-ZL2 observation card: notice date appears exactly once", card.count(notice_date) == 1)
+
 check("E every refusal code in the closed list is exercised",
       _codes_exercised == set(pbr.REFUSAL_CODES), str(sorted(set(pbr.REFUSAL_CODES) - _codes_exercised)))
 
